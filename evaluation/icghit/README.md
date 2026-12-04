@@ -1,6 +1,6 @@
 # ICGHIT CFAC research
 
-Status: preliminary research protocol; no empirical results yet.
+Status: implementation and four-scenario backend smoke pilot completed; development comparison running; held-out final results not yet available.
 
 Baseline: draft_dapuria/dapuria commit `09a664aa7115d22b2ce75cfcb8f4e998c1ce8239`.
 
@@ -67,3 +67,30 @@ within each simulation and may be affected by caching/warm-up.
 
 GitHub Actions research checks run synthetic tests and generate manifests
 only. They do not run SBERT retrieval or report empirical performance.
+
+## Frozen final evaluation
+
+Development comparison: Actions run 47262943203, 40 development scenarios,
+binary and reciprocal utilities, budget 2, prior 0.5, cost 0.05. The exact
+selection rule is recorded in DEVELOPMENT.md. After both complete summaries
+are available, use:
+
+    python evaluation/icghit/freeze.py binary_summary.json reciprocal_summary.json evaluation/icghit/FROZEN.json
+
+Review the generated decision and commit FROZEN.json on the research branch
+only. That push triggers icghit-final.yml. Do not create the file before the
+two complete development summaries are validated. The workflow uses ten
+interleaved shards of 20 final scenarios (120 records per shard) and
+aggregates only after all ten jobs succeed. The full test manifest hash
+is retained in every result. Merge checks the number/identity of all
+records, frozen settings, manifest, index file hashes and installed
+dependency lists, then analyze.py checks that all 1,200 paired results
+exist before generating summary.json.
+
+The core package versions (numpy, ChromaDB, sentence-transformers) are pinned
+from development. Other dependencies are recorded; transitive dependency,
+model revision and runner differences remain reproducibility limitations.
+Wall-clock times from parallel runners are descriptive; backend-call counts
+are a more direct measure of lookahead overhead. The workflow is untested
+end-to-end until the frozen decision is committed. No held-out results
+should be viewed or used to tune parameters before that decision.
