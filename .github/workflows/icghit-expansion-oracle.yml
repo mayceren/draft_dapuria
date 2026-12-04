@@ -31,6 +31,11 @@ jobs:
           mkdir -p /tmp/icghit-expansion-meta
           python -m pip freeze > /tmp/icghit-expansion-meta/dependencies.txt
           find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-expansion-meta/index_hashes_before.txt
+      - name: Verify raw dataset is present in checkout
+        run: |
+          test -s data/raw/dataset_resep.parquet
+          git rev-parse HEAD:data/raw/dataset_resep.parquet
+          sha256sum data/raw/dataset_resep.parquet
       - name: Compare original and expanded ingredient-only corpus bounds
         run: |
           python evaluation/icghit/corpus_expansion_oracle.py /tmp/icghit-expansion-manifests/dev.jsonl /tmp/icghit-expansion-results
