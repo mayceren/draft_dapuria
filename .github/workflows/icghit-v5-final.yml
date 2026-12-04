@@ -23,6 +23,10 @@ jobs:
       - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py tests/test_cfac_final_gate.py tests/test_cfac_oracle.py tests/test_cfac_v2.py tests/test_cfac_v3.py tests/test_corpus_expansion_oracle.py tests/test_expanded_cfac_dev.py tests/test_cfac_v4.py tests/test_cfac_v5.py -q
       - name: Freeze independent scenarios and exact model revision
         run: python evaluation/icghit/build_v5_holdout.py /tmp/v5-holdout
+      - name: Verify original frozen holdout and model revision before evaluation
+        run: |
+          echo '408e721bb65bb233b48f5103264c8eb6114678f35c15d94915ecaa6dce368423  /tmp/v5-holdout/holdout.jsonl' | sha256sum -c -
+          python -c 'import json; assert json.load(open("/tmp/v5-holdout/holdout_metadata.json"))["model_revision"]=="ac1d8e6328f8167079ea3b2ba078583f77a2e40a"'
       - uses: actions/upload-artifact@v4
         with:
           name: v5-holdout
