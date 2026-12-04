@@ -1,5 +1,6 @@
 """Development-only v3 evaluation with explicit full-disclosure reference."""
 import argparse
+import faulthandler
 import hashlib
 import json
 import statistics
@@ -38,7 +39,11 @@ def main():
     p.add_argument("manifest",type=Path)
     p.add_argument("output",type=Path)
     p.add_argument("--item-budget",type=int,choices=(5,10,15),required=True)
+    p.add_argument("--shard-count",type=int,default=1)
+    p.add_argument("--shard-index",type=int,default=0)
     a=p.parse_args()
+    if not 1<=a.shard_count<=10 or not 0<=a.shard_index<a.shard_count:
+        raise ValueError("Invalid shard")
     frozen=json.loads((Path(__file__).parent/"FROZEN.json").read_text())
     raw=a.manifest.read_bytes()
     if hashlib.sha256(raw).hexdigest()!=frozen["dev_manifest_sha256"]:
@@ -46,6 +51,7 @@ def main():
     data=[json.loads(l) for l in raw.decode("utf-8").splitlines()]
     if len(data)!=40 or len({s["scenario_id"] for s in data})!=40 or any(not s["scenario_id"].startswith("dev-") for s in data):
         raise ValueError("Expected 40 unique development scenarios")
+    data=data[a.shard_index::a.shard_count]
     service=RecipeService()
     h=service.healthcheck()
     expected={"top_k_sbert":50,"max_keyword_extra":20,"semantic_weight":.9,"ingredient_weight":.1,"top_n":5}
@@ -63,20 +69,29 @@ def main():
         for i,s in enumerate(data,1):
             scenario=Scenario(s["scenario_id"],tuple(s["initial"]),tuple(s["actual"]))
             for m in METHODS:
-                r=evaluate(index,scenario,m,item_budget=a.item_budget)
+                print(f"START {scenario.scenario_id} {m}",flush=True)
+                faulthandler.dump_traceback_later(120,repeat=True)
+                try:
+                    r=evaluate(index,scenario,m,item_budget=a.item_budget)
+                finally:
+                    faulthandler.cancel_dump_traceback_later()
+                print(f"END {scenario.scenario_id} {m}: {r['seconds']:.3f}s",flush=True)
                 asked=[q["ingredient"] for batch in r["trace"] for q in batch]
                 if len(asked)!=len(set(asked)) or len(asked)!=r["items_asked"] or len(asked)>a.item_budget:
                     raise ValueError("Repeated question or item-budget violation")
                 if any(len(b)>4 for b in r["trace"]) or not 0<=r["confirmed_success5"]<=r["actual_success5"]<=1:
                     raise ValueError("Batch or feasibility invariant")
                 r["target_mask_pct"]=s["target_mask_pct"]
+                r["shard_index"]=a.shard_index
+                r["shard_count"]=a.shard_count
                 rows.append(r)
                 out.write(json.dumps(r,ensure_ascii=False)+"\n")
                 out.flush()
-            print(f"Completed {i}/40: {scenario.scenario_id}",flush=True)
-    if len(rows)!=240 or len({(r["scenario_id"],r["method"]) for r in rows})!=240:
+            print(f"Completed {i}/{len(data)}: {scenario.scenario_id}",flush=True)
+    expected_count=len(data)*len(METHODS)
+    if len(rows)!=expected_count or len({(r["scenario_id"],r["method"]) for r in rows})!=expected_count:
         raise ValueError("Incomplete development run")
-    result={"n":40,"item_budget":a.item_budget,"batch_width":4,"prior":.5,
+    result={"n":len(data),"shard_count":a.shard_count,"shard_index":a.shard_index,"item_budget":a.item_budget,"batch_width":4,"prior":.5,
             "manifest_sha256":frozen["dev_manifest_sha256"],"corpus_sha256":frozen["corpus_sha256"],
             "git_commit":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
             "dependencies":deps,"healthcheck":h,"overall":summarize(rows),
