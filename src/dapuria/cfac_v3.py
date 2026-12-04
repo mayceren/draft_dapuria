@@ -8,7 +8,7 @@ from collections import Counter
 from itertools import product
 from time import perf_counter
 from .cfac import PantryState
-from .cfac_v2 import Session, canonical, askable
+from .cfac_v2 import Session, canonical, match
 from .cfac_experiment import feasible, missing
 from .selection import _same_dish
 
@@ -36,13 +36,19 @@ def targets(session,state):
         q=frozenset(canonical(n) for n in absent)
         if not q or not q <= state.unknown:
             continue
-        # Verify that all-yes would meet the original minimum overlap rule.
-        # Each question name is checked against the actual recipe requirements.
-        required=session.index.names[i]
-        known=sum(bool(required & session.index.covered(a)) for a in state.available)
-        positive=sum(bool(required & session.index.covered(a)) for a in q)
-        if known+positive < min(2,len(state.available)+len(q)):
-            continue
+        # The overlap threshold is at most two. Current overlap above
+        # already proves one matching available name. Each missing name
+        # maps to itself (or the explicit sugar alias), so one valid
+        # direct match proves an all-positive answer supplies the second.
+        # Avoid building a vocabulary-wide coverage set for every
+        # hypothetical question. Fall back to the reference computation
+        # only for unexpected normalization behavior.
+        if not any(match(canonical(n), n) for n in absent):
+            required=session.index.names[i]
+            known=sum(bool(required & session.index.covered(a)) for a in state.available)
+            positive=sum(bool(required & session.index.covered(a)) for a in q)
+            if known+positive < min(2,len(state.available)+len(q)):
+                continue
         key=(len(q),negscore,rid)
         if q not in result or key<result[q]:
             result[q]=key
@@ -55,7 +61,10 @@ def batch_value(batch, target_sets, prior):
     probability of actual feasibility. At most four questions per batch.
     """
     batch=tuple(batch)
-    possible=[q for q in target_sets if q <= frozenset(batch)]
+    names=frozenset(batch)
+    possible=[q for q in target_sets if q <= names]
+    if not possible:
+        return 0.0
     total=0.0
     for bits in product((False,True),repeat=len(batch)):
         yes=frozenset(n for n,b in zip(batch,bits) if b)
