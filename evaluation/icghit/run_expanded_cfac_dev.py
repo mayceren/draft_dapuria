@@ -20,7 +20,7 @@ from dapuria.cfac_experiment import Scenario
 from dapuria.cfac_v2 import Session
 from dapuria.cfac_v3 import METHODS,evaluate
 from dapuria.recipe_service import RecipeService
-from dapuria.recipe_data import recipe_ingredients,recipe_title,normalize_recipe
+from dapuria.recipe_data import recipe_ingredients,recipe_title
 from dapuria.retrieval import add_query_prefix
 from dapuria.reranking import minmax_normalize
 from dapuria.selection import _title_words
@@ -109,9 +109,16 @@ def main():
         raise ValueError("Original backend changed")
     if {k:version(k) for k in frozen["dependencies"]}!=frozen["dependencies"]:
         raise ValueError("Core dependencies changed")
-    docs=sorted(service.retriever._get_all_documents(),key=lambda d:str(d[0]))
-    original=[normalize_recipe({"id":str(i),**meta}) for i,meta,_,_ in docs]
-    original_vectors=np.asarray([v for _,_,_,v in docs],dtype=np.float32)
+    raw_index=service.retriever.collection.get(include=["metadatas","embeddings"])
+    docs=sorted(zip(raw_index["ids"],raw_index["metadatas"],raw_index["embeddings"]),key=lambda d:str(d[0]))
+    original=[]
+    for i,meta,_ in docs:
+        names=meta["ingredient_names"]
+        if isinstance(names,str):
+            names=json.loads(names)
+        original.append({"id":str(i),"title":recipe_title(meta.get("title","")),
+                         "ingredient_names":recipe_ingredients(names)})
+    original_vectors=np.asarray([v for _,_,v in docs],dtype=np.float32)
     parquet=pq.ParquetFile(source)
     def raw_rows():
         for batch in parquet.iter_batches(batch_size=1024,columns=["ingredients","title"]):
