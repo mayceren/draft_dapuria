@@ -39,14 +39,14 @@ def analyze(rows, scenarios, manifest_hash):
     if not ids or len(set(ids)) != len(ids):
         raise ValueError("Nonempty manifest with unique IDs required")
     index = {}
-    fields = ("manifest_sha256","corpus_sha256","git_commit","budget","cost","prior","seed","healthcheck","dependencies")
+    fields = ("manifest_sha256","corpus_sha256","git_commit","budget","cost","prior","seed","healthcheck","dependencies","utility")
     if not rows:
         raise ValueError("No results")
-    expected = {k: rows[0][k] for k in fields}
+    expected = {k: rows[0].get(k,"binary") if k=="utility" else rows[0][k] for k in fields}
     if expected["manifest_sha256"] != manifest_hash:
         raise ValueError("Manifest hash mismatch")
     for r in rows:
-        if any(r[k] != expected[k] for k in fields):
+        if any((r.get(k,"binary") if k=="utility" else r[k]) != expected[k] for k in fields):
             raise ValueError("Mixed run configurations")
         key = (r["scenario_id"],r["method"])
         if key in index:
