@@ -1,186 +1,117 @@
 # Dapuria
 
-## Arsitektur implementasi
+Program skripsi rekomendasi resep berdasarkan bahan yang tersedia. Aplikasi menggunakan Streamlit, retrieval SBERT/ChromaDB, dan reranking WLC dengan bobot semantic 0,9 serta efisiensi bahan 0,1. Ollama/Llama 3 bersifat opsional untuk narasi dan klarifikasi.
+
+Nama bahan dinormalisasi sebelum pencarian dan perhitungan kecocokan: jumlah di depan/belakang bahan serta catatan pemotongan dipisahkan dari identitas bahan, alias seperti `baput`/`bamer` dikenali, dan entri angka tunggal diabaikan. Nomor daftar pada judul resep juga dihilangkan saat metadata dibaca; corpus dan indeks sumber tidak ditulis ulang.
+
+Input pengguna divalidasi menggunakan vocabulary bahan dari corpus, alias, dan kategori bahan yang dimuat sekali per lokasi corpus. Peralatan, benda lain, dan sapaan tidak dimasukkan ke persediaan atau memicu pencarian; pesan tersebut juga mempertahankan persediaan dan klarifikasi yang sedang berjalan. Nama yang belum dikenali diminta diperjelas sebelum disimpan. Input campuran hanya meneruskan bahan yang dikenali, sedangkan takaran seperti `1 gelas susu` tetap menghasilkan `susu`. Validasi ini berjalan tanpa Ollama dan tidak mengubah normalisasi corpus.
+
+Bawang putih segar dan bawang putih bubuk dihitung sebagai bahan berbeda, termasuk penulisan `garlic powder` dan `bawang putih (bubuk)`. Bahan `gula` dianggap setara dengan `gula pasir` hanya saat pencocokan; nama `gula` pada persediaan dan resep tetap dipertahankan. Gula merah, gula aren, gula jawa, gula palem, serta gula halus tidak otomatis dianggap tersedia dari input `gula`.
+
+Jika pengguna menyebut `kecap` tanpa jenisnya, aplikasi menanyakan kecap manis, kecap asin, atau jenis lain sebelum mencari resep. Jawaban singkat `manis`, `asin`, dan `dua-duanya` dikenali; jenis lain dapat disebutkan langsung, misalnya `kecap ikan`. Jenis yang dipilih menggantikan entri `kecap` yang umum. Pertanyaan tidak diulang jika pengguna sudah menyebut jenisnya sejak awal, dan pilihan yang belum selesai ikut tersimpan dalam riwayat.
+
+Input `bawang` juga diperjelas sebelum pencarian: bawang putih, bawang merah, bawang bombay, atau jenis lain yang disebutkan pengguna. Jawaban singkat seperti `putih` dan `merah` dikenali sesuai pertanyaan yang sedang ditampilkan. Jika bawang dan kecap sama-sama belum jelas, aplikasi menanyakannya satu per satu.
+
+Jawaban seperti `ada dongg` mengonfirmasi bahan pelengkap yang sedang ditanyakan tanpa menambah kata percakapan sebagai bahan. Pernyataan `ga punya tempe, telur toge` menghapus bahan tersebut dari persediaan dan langsung mencari ulang resep tanpa tempe, telur, atau tauge. Batasan berlaku selama percakapan sampai diubah dengan `boleh pakai tauge` atau `hapus batasan`. Nama `toge`/`taoge` disamakan dengan `tauge`; `micin`, `vetsin`, `MSG`, serta penyebutan Sasa/Ajinomoto sebagai penyedap disamakan dengan `msg`. Produk lain seperti `santan Sasa` dan penyedap berlabel non-MSG tetap dibedakan.
+
+Setelah perhitungan WLC, kandidat harus memenuhi ambang relevansi, memiliki bahan utama yang cocok dengan persediaan, dan lolos batasan pengguna. Seleksi akhir mengikuti dominance: resep A didahulukan dari B jika A memakai setidaknya sebanyak bahan pengguna, membutuhkan tidak lebih banyak bahan tambahan, dan lebih baik pada minimal satu aspek. Jumlah kecocokan dihitung dari `matched_user_items`, sedangkan tambahan dihitung dari `missing_items`.
+
+Pada setiap langkah, seleksi mengambil kandidat yang tidak didominasi kandidat lain yang masih tersedia. Di antara kandidat tersebut, prioritas menggunakan `coverage_user × ingredient_efficiency × (1 + final_score)`, kemudian cakupan pengguna, cakupan resep, jumlah kecocokan, jumlah tambahan, efisiensi, skor WLC, dan ID sebagai pembeda deterministik. Setelah sebuah resep dipilih, kandidat berjudul sangat mirip langsung dikeluarkan dan kandidat yang tidak didominasi dihitung kembali. Dengan demikian, kandidat yang tersaring karena keberagaman tidak terus menahan kandidat lain. Relasi dominance ini merupakan urutan parsial yang ketat, sehingga proses tidak memakai pembanding pasangan yang dapat menghasilkan siklus. Jumlah hasil mengikuti kandidat berbeda yang layak, hingga batas yang diminta.
+
+Efisiensi tetap berupa harmonic mean dari recipe coverage dan user coverage; WLC tetap `0,9 × sbert_score_norm + 0,1 × ingredient_efficiency`. Perbedaan urutan akhir dari urutan WLC berasal dari batasan dominance dan pemilihan seimbang di antara kandidat yang tidak saling mendominasi. Aturan seleksi merupakan heuristik terpisah dari WLC, sehingga kualitas urutan baru perlu dievaluasi kembali pada kumpulan kueri dan penilaian pengguna.
+
+Audit pada salinan indeks bawaan dengan inventory `telur, kecap asin, tomat, seledri, bawang putih` menghasilkan 70 kandidat dan 57 kandidat relevan. Model yang digunakan adalah `LazarusNLP/all-indo-e5-small-v4`; rentang skor semantik pool adalah 0,337829875–0,755759001. Nilai hasil pengukuran tersimpan di [fixture audit](tests/fixtures/egg_ranking_audit.json):
+
+| Atribut | Telur Kecap (`resep_135`) | Telur Dadar Ala Saya (`resep_2235`) |
+| --- | ---: | ---: |
+| `sbert_score` | 0,755759001 | 0,671836257 |
+| `sbert_score_norm` | 0,999999998 | 0,799193836 |
+| `coverage_user` | 0,8 | 0,8 |
+| `coverage_recipe` | 0,4 | 0,444444444 |
+| `ingredient_efficiency` | 0,533333333 | 0,571428571 |
+| `final_score` WLC | 0,953333331 | 0,776417310 |
+| Skor seleksi seimbang | 0,833422221 | 0,812076484 |
+| Bahan pengguna terpakai | 4 | 4 |
+| Bahan tambahan | 6 | 5 |
+
+Jika dibandingkan berdua, Telur Dadar Ala Saya dipilih lebih dahulu karena mendominasi Telur Kecap pada kebutuhan tambahan. Skor seleksi seimbang digunakan saat tidak ada hubungan dominance. Pada pool lengkap, kandidat relevan lain tetap dapat menempati peringkat lebih tinggi.
+
+Pencocokan membedakan bahan asal dari produk turunannya, misalnya ayam dengan telur ayam, tomat dengan saus tomat, serta beras dengan tepung beras. Metadata peralatan dan judul kelompok bahan dibersihkan saat dibaca: `toples air` menjadi `air`, sedangkan `wajan`, `saringan`, dan label `bumbu` tidak dihitung sebagai bahan. Corpus dan indeks sumber tetap dipertahankan.
+
+Pengujian indeks nyata tersedia dengan `DAPURIA_RUN_INDEX_TESTS=1 python -m pytest tests/test_index_relevance.py -q` (PowerShell: `$env:DAPURIA_RUN_INDEX_TESTS='1'; python -m pytest tests/test_index_relevance.py -q`). Pengujian ini memakai salinan indeks bawaan dan model SBERT yang sudah tersimpan lokal, tanpa mengunduh model atau mengubah indeks sumber. Tanpa variabel tersebut, pengujian indeks dilewati agar pengujian reguler tidak memerlukan model lokal.
+
+## Komponen program
 
 ```text
-skripsi_final_clean/
-├── app.py
-├── requirements.txt
-├── pyproject.toml
-├── src/dapuria/
-│   ├── config.py
-│   ├── preprocessing.py
-│   ├── main_ingredients.py
-│   ├── retrieval.py
-│   ├── reranking.py
-│   ├── validation.py
-│   ├── recipe_service.py
-│   └── llama_service.py
+Dapuria/
+├── app.py                     # Entry point Streamlit
+├── src/dapuria/               # Source, UI, dan aset aplikasi
 ├── data/
-│   ├── corpus/
-│   ├── chroma_db/
-│   └── evaluation_source/
-├── evaluation/
-├── scripts/
-├── tests/
-└── docs/
+│   ├── corpus/recipes.csv
+│   └── chroma_db/             # Indeks 5.000 resep beserta file pendamping
+├── scripts/rebuild_index.py   # Utilitas pembangunan ulang indeks
+├── .streamlit/config.toml
+├── .env.example
+├── pyproject.toml
+├── requirements.txt
+├── run_app_windows.bat
+└── run_app.sh
 ```
 
-## Metode skripsi yang diimplementasikan
+## Instalasi dan menjalankan
 
-1. Input bahan diparsing, dinormalisasi, dan dideduplikasi secara rule-based. Daftar bahan maupun pola percakapan umum seperti `aku punya nasi sama telur` didukung.
-2. `T_jumlah` dan `T_kategori` diperiksa sebelum retrieval.
-3. Query di-encode dengan `LazarusNLP/all-indo-e5-small-v4`.
-4. Hybrid candidate retrieval menggabungkan Top-50 semantic retrieval dan maksimal 20 lexical additions yang belum muncul di semantic results.
-5. Semua kandidat memiliki semantic score pada skala yang sama; semantic score dinormalisasi min-max dalam candidate pool.
-6. Ingredient efficiency dihitung dari harmonic mean antara recipe coverage dan user coverage.
-7. WLC final = `0.9 * normalized_semantic + 0.1 * harmonic_ingredient_efficiency`, mengikuti `evaluation/manifests/wlc_selected_config_FROZEN.csv`.
-8. Hasil diranking dan `T_relevansi` diperiksa pada setiap kandidat sebelum memilih Top-5 final.
-9. Llama 3 melalui Ollama hanya dipakai untuk menyusun pertanyaan klarifikasi dan memverbaliskan hasil yang sudah ditentukan sistem. Llama 3 tidak menentukan candidate retrieval, score, rank, atau threshold.
+Gunakan Python 3.11 atau 3.12. Jalankan instalasi dari root project dalam virtual environment baru. Jangan menyalin `.venv` dari komputer atau lokasi lain.
 
-Pada aplikasi interaktif, pemilihan akhir memakai kebijakan `pantry`: kandidat yang sudah lolos validasi diurutkan berdasarkan jumlah bahan tambahan paling sedikit, coverage bahan pengguna, lalu skor WLC. Kandidat harus memakai setidaknya satu bahan utama yang dimiliki; resep dari keluarga judul yang sama, seperti beberapa varian ayam kecap, tidak memenuhi seluruh slot alternatif. Jika keluarga resep yang memenuhi syarat kurang dari lima, hasil dapat lebih sedikit. Skor WLC tetap dihitung dengan bobot 0,9/0,1. Script evaluasi menggunakan urutan `wlc` secara default; `DAPURIA_SELECTION_POLICY` dapat diisi `pantry` atau `wlc` untuk memilih kebijakan secara eksplisit.
+Windows PowerShell:
 
-Lihat `docs/CONFIG_DECISIONS.md` untuk alasan pemilihan konfigurasi dan bagian proposal yang perlu disinkronkan.
-
-## Instalasi
-
-Disarankan Python 3.11 atau 3.12.
-
-```bash
+```powershell
 python -m venv .venv
-# Windows
-.venv\Scripts\activate
-# macOS/Linux
-source .venv/bin/activate
-
-pip install -r requirements.txt
-pip install -e .
+.\.venv\Scripts\python.exe -m pip install -r requirements.txt
+.\.venv\Scripts\python.exe -m pip install --no-deps -e .
+.\run_app_windows.bat
 ```
 
-Model SBERT akan diunduh dari Hugging Face pada penggunaan pertama jika belum tersedia di cache lokal.
-
-### Llama 3 / Ollama
-
-Llama tidak wajib agar retrieval/reranking berjalan. Untuk mengaktifkan narasi dan klarifikasi:
+macOS/Linux:
 
 ```bash
-ollama serve
-ollama pull llama3
+python3 -m venv .venv
+.venv/bin/python -m pip install -r requirements.txt
+.venv/bin/python -m pip install --no-deps -e .
+bash run_app.sh
 ```
 
-Jika Ollama tidak tersedia, aplikasi tetap berjalan menggunakan fallback deterministik.
+Buka alamat yang ditampilkan Streamlit, biasanya `http://localhost:8501`. Alternatif startup dengan interpreter environment yang sudah aktif adalah `python -m streamlit run app.py`. Contoh input: `aku punya nasi sama telur` atau `telur, tahu, bawang putih`.
 
-## Menjalankan aplikasi
+## Model dan konfigurasi
 
-```bash
-streamlit run app.py
+Model `LazarusNLP/all-indo-e5-small-v4` diunduh dari Hugging Face pada pencarian pertama jika belum tersedia dalam cache. Penggunaan pertama memerlukan internet dan ruang penyimpanan model. Untuk penggunaan tanpa internet, sediakan model SBERT lokal lengkap dan atur `DAPURIA_MODEL_NAME` ke folder model tersebut sebelum menjalankan aplikasi.
+
+`.env.example` berisi konfigurasi default. Aplikasi membaca environment proses dan **tidak memuat file `.env` secara otomatis**. Contoh override PowerShell:
+
+```powershell
+$env:DAPURIA_HISTORY_BACKEND = 'sqlite'
+$env:DAPURIA_HISTORY_PATH = 'D:\dapuria-data\chats.sqlite3'
+.\run_app_windows.bat
 ```
 
-atau
+Pada macOS/Linux, gunakan `export DAPURIA_HISTORY_BACKEND=sqlite` dan `export DAPURIA_HISTORY_PATH=/lokasi/data/chats.sqlite3` sebelum startup untuk memakai SQLite. Lokasi indeks dan corpus dapat dioverride melalui `DAPURIA_CHROMA_DIR` dan `DAPURIA_CORPUS_PATH`. Gunakan path absolut atau jalankan dari root project jika memakai path relatif. Default dan algoritma rekomendasi tidak perlu diubah untuk menjalankan program.
 
-```bash
-python -m streamlit run app.py
-```
+Untuk mengaktifkan Ollama, siapkan layanannya melalui `ollama serve` dan unduh model dengan `ollama pull llama3`. Default endpoint adalah `http://localhost:11434`; modelnya `llama3`. Jika Ollama tidak tersedia, aplikasi menggunakan fallback deterministik.
 
-Input bisa berupa daftar bahan atau kalimat percakapan sederhana, misalnya:
+## Data dan penyimpanan
 
-```text
-telur, dada ayam, bawang putih
-aku punya nasi sama telur
-di kulkas ada tahu dan bawang putih
-aku punya 2 butir telur sama 100 gr dada ayam nih
-```
+Pertahankan seluruh `data/chroma_db/`, corpus CSV, CSS, JavaScript penyimpanan browser, dan kedua gambar dalam `src/dapuria/assets/image/`. Corpus juga digunakan untuk memulihkan langkah memasak lengkap dari indeks lama. Wheel paket Python saja tidak menyertakan `app.py` dan data resep; jalankan program dari source project lengkap.
 
-Parser menghapus pembuka percakapan, mengenali pemisah `dan`, `sama`, `serta`, `plus`, `juga`, `&`, `+`, koma, titik koma, serta baris baru. Nama majemuk seperti `bawang putih` dan `kecap manis` tetap utuh. Bahan duplikat dihapus setelah normalisasi dan jumlah desimal seperti `0,5 kg ayam` didukung.
+Riwayat secara default disimpan dalam **IndexedDB browser pengguna** (`DAPURIA_HISTORY_BACKEND=browser`), termasuk saat aplikasi berjalan di Streamlit Community Cloud. Setelah server tidur, reboot, atau deploy ulang, aplikasi memuat kembali percakapan dari browser yang sama. Riwayat mencakup pesan, rekomendasi beserta detail resep, judul, pin, persediaan, batasan bahan, dan konfirmasi yang belum selesai. Penulisan ditandai selesai setelah browser mengonfirmasi transaksi; jika gagal, aplikasi menampilkan pemberitahuan dan menyediakan percobaan ulang. Perubahan yang berbenturan dari dua tab disimpan sebagai salinan.
 
-Bahan yang secara eksplisit tidak tersedia atau diragukan tidak ditambahkan. Contoh: `aku punya nasi tapi telur habis` menghasilkan `nasi`, sedangkan `aku tidak punya nasi dan telur` tidak menghasilkan bahan. Negasi atau keraguan berlaku pada daftar sesudahnya sampai ada pernyataan kepemilikan baru atau penghubung kontras. Alternatif seperti `nasi atau telur` tidak dianggap sebagai kepemilikan keduanya. Parser menggunakan aturan untuk pola umum, sehingga kalimat yang lebih kompleks sebaiknya ditulis ulang sebagai daftar bahan. Hasil menampilkan bahan yang terbaca agar pengguna dapat memeriksanya.
+Data tidak tersinkronisasi antarperangkat; penghapusan data situs, mode privat, kebijakan pembersihan browser, atau pergantian domain dapat membuat riwayat tidak tersedia. Profil browser berbeda memiliki riwayat terpisah; aplikasi belum memiliki autentikasi akun.
 
-Alias eksplisit `telor → telur`, `baput/bawput → bawang putih`, dan `bamer → bawang merah` diterapkan pada kata utuh. Takaran di belakang nama, misalnya `dada ayam 250 gr`, dinormalisasi menjadi `dada ayam`; pecahan desimal dan Unicode seperti `1,5 sdm` dan `½ sdt` juga dikenali. Catatan persiapan seperti `iris tipis/kecil2 sesuai selera` dibuang dari nama untuk pencocokan. `Bamer` tidak disamakan dengan bawang bombay.
+Penyimpanan SQLite lama tetap tersedia dengan `DAPURIA_HISTORY_BACKEND=sqlite`; lokasinya `data/local_history/chats.sqlite3` atau `DAPURIA_HISTORY_PATH`. Ini menyimpan di perangkat server dan membutuhkan direktori yang dapat ditulis. Mode SQLite memakai riwayat bersama untuk semua pengunjung server, sehingga gunakan mode browser untuk deployment Cloud tanpa login. Database lama tidak dihapus atau dipindahkan otomatis ke browser pengunjung.
 
-Metadata bahan resep dinormalisasi ketika dibaca tanpa menulis ulang corpus atau indeks. Angka saja dan label bagian dibuang, duplikat tidak menambah hitungan bahan, dan daftar gabungan seperti `garam dan lada` dipisahkan. Kesalahan indeks lama seperti nama `1` dipulihkan menjadi `minyak goreng` dari baris sumber `1,5 sdm minyak goreng` hanya jika kecocokan judul dan daftar bahan sumber tidak ambigu. Nama sumber disimpan sebagai `source_ingredient_names` untuk jejak data dan pemulihan langkah lama.
+Indeks sudah disertakan, sehingga pembangunan ulang tidak diperlukan untuk penggunaan biasa. Bila dibutuhkan, lihat opsi dengan `python scripts/rebuild_index.py --help` menggunakan interpreter environment yang sama. Opsi `--force` menghapus indeks yang ada sebelum membangunnya kembali.
 
-Pertanyaan pelengkap cukup satu pertanyaan singkat, misalnya `Ada kaldu juga? Kalau nggak ada, kita lanjut pakai bahan yang kamu punya.` Daftar bahan awal tidak diulang. Jika Llama tersedia, model hanya memilih satu pertanyaan dari variasi yang disediakan; keluaran bebas, berulang, atau tidak valid memakai pertanyaan bawaan.
+Paket pengumpulan hanya memuat program dan data resep. `.venv`, cache model eksternal, credential, serta database percakapan pribadi tidak disertakan; dependency dan model disiapkan pada komputer yang menjalankan program.
 
-Jawaban seperti `adanya kaldu jamur`, `yang ada kaldu jamur`, atau `kaldu jamur aja yang ada` mengonfirmasi kandidat umum `kaldu` dan menyimpan bahan spesifik `kaldu jamur`. Sistem tidak menambahkan `kaldu` generik, sehingga `kaldu ayam` tetap tidak terhitung sebagai bahan yang dimiliki. Pertanyaan, keraguan, dan rencana membeli tidak dianggap sebagai kepemilikan. Jenis yang berbeda dari kandidat spesifik juga tidak otomatis mengonfirmasi kandidat tersebut.
+Pemeriksaan regresi pengembangan tersedia melalui `python -m pytest tests -q` jika `pytest` terpasang. Test tidak memuat model SBERT dan tidak membangun ulang indeks.
 
-Pencocokan membedakan produk bertanda `kaldu`, `terasi`, `petis`, dan `kerupuk` dari bahan asalnya dalam kedua arah:
-
-| Pasangan bahan                                     | Cocok |
-| -------------------------------------------------- | ----- |
-| ayam ↔ ayam / dada ayam / paha ayam                | Ya    |
-| ayam ↔ kaldu ayam / bubuk kaldu ayam               | Tidak |
-| sapi ↔ kaldu sapi                                  | Tidak |
-| jamur ↔ kaldu jamur                                | Tidak |
-| udang ↔ terasi udang / petis udang / kerupuk udang | Tidak |
-| kaldu ↔ kaldu ayam / bubuk kaldu ayam              | Ya    |
-| terasi ↔ terasi udang                              | Ya    |
-
-Aturan yang sama dipakai untuk lexical retrieval, coverage, validasi bahan utama, dan pemilihan bahan klarifikasi. Perubahan ini dapat mengubah kandidat serta ranking, sehingga hasil evaluasi lama tidak otomatis merepresentasikan versi ini; simpan evaluasi ulang sebagai run baru.
-
-## Riwayat chat dan tampilan aplikasi
-
-Untuk pemakaian lokal di laptop, percakapan disimpan otomatis di `data/local_history/chats.sqlite3`. Sidebar menyediakan percakapan baru, pencarian judul, serta akses ke percakapan lama. Menu **⋯** pada setiap baris riwayat menyediakan **Pin chat / Lepas pin**, penggantian judul, dan **Hapus chat** tanpa perlu membuka chat tersebut. Di dialog **Ubah nama**, tekan Enter atau **Simpan judul** untuk menyimpan perubahan; **Batal** menutup dialog tanpa menyimpan. Chat yang dipin masuk kelompok **Disematkan** di atas riwayat lain; pencarian judul tetap mencakup keduanya. Judul dan pin bertahan setelah aplikasi ditutup maupun setelah chat dilanjutkan. Database lama mendapat kolom pin otomatis tanpa mengganti isi percakapan. Lokasi penyimpanan dapat dioverride dengan environment variable `DAPURIA_HISTORY_PATH`.
-
-Riwayat menyimpan pesan, hasil resep asli beserta skor saat pencarian dilakukan, dan tahap klarifikasi beserta bahan tambahan. Membuka riwayat tidak menjalankan retrieval ulang. Jika percakapan memiliki beberapa pencarian, tombol **Lihat rekomendasi ini** pada balasan lama membuka kembali hasil tersebut. Langkah memasak ditampilkan sebagai daftar bernomor dari teks sumber. Pilihan **Lanjutkan percakapan** dan **Cari resep baru** berada di bawah seluruh hasil resep.
-
-Input langsung diproses untuk mencari resep, tanpa editor chip atau tahap pemeriksaan bahan. Bahan tetap tersimpan dalam konteks percakapan; `aku juga punya wortel` menambah bahan, `telurnya ternyata habis` menghapus telur, `ganti nasi dengan kentang` mengganti bahan, dan `mulai dari awal` mengosongkan daftar beserta batasan. Parsing ini memakai aturan untuk pola percakapan umum.
-
-Sesudah hasil akhir ditampilkan, kolom chat diganti tombol **Lanjutkan percakapan** untuk memakai konteks yang sama dan **Cari resep baru** untuk membuka percakapan kosong. Selama pencarian atau klarifikasi diproses, input, tombol kirim, jawaban cepat, dan navigasi percakapan dikunci; kegagalan yang tertangani mengaktifkannya kembali. Bubble asisten berada di kiri dan pengguna di kanan, dengan ukuran mengikuti teks serta animasi pesan terbaru.
-
-Pengguna bisa memberi batasan, misalnya `aku punya nasi sama telur, jangan pakai ayam`, `hindari udang`, atau `tanpa bawang putih`. Batasan berlaku pada percakapan yang sama sampai dilepas dengan `boleh pakai ayam`, `hapus batasan ayam`, atau `hapus batasan` untuk melepas semuanya. **Cari resep baru** mengosongkan bahan dan batasan. Pernyataan `ayam habis` atau `tidak punya ayam` hanya mengubah persediaan, bukan menyaring resep. Batasan ditampilkan di percakapan dan disimpan dalam riwayat.
-
-Penyaringan memakai nama bahan yang tercatat pada resep dengan batas kata: `ayam` menyaring `dada ayam` dan `kaldu ayam`, tetapi bukan `bayam`. Filter tidak menebak komposisi yang tidak tercantum atau nama turunannya melalui ontologi. Bahan yang dimiliki tetap tersimpan meskipun sementara dihindari, sehingga `boleh pakai ayam` tidak mengharuskan pengguna menyebut persediaannya lagi. Resep yang melanggar batasan disisihkan sebelum mengambil Top-5; skor WLC kandidat yang tersisa tetap sama. Hasil lama dalam riwayat mempertahankan resep dan batasan saat pencarian tersebut dilakukan.
-
-Alias pasti seperti `telor → telur` tetap otomatis. Editor koreksi dan tombol saran typo telah dibatalkan sesuai permintaan pengguna; pengembangan penanganan typo berikutnya tercatat di [daftar fitur dan perbaikan](docs/FEATURE_TODO.md).
-
-Halaman awal dan riwayat bisa dibuka sebelum model SBERT dimuat. Model baru dimuat ketika pengguna mengirim bahan untuk mencari resep. Animasi meliputi ilustrasi dapur, indikator proses, transisi balasan terbaru, dan indikator jumlah bahan tersedia; pengaturan sistem `prefers-reduced-motion` dihormati. Tampilan menyesuaikan layar desktop dan ponsel.
-
-Logo bawaan aplikasi berada di `src/dapuria/assets/image/`: `logo_utama.png` dipakai pada header, sidebar, ikon tab, dan avatar asisten; `magnifying_glass_icon.png` menjadi ilustrasi halaman awal pada layar lebar. Folder ini merupakan bagian dari paket Python, dan file PNG ikut disertakan saat membangun wheel. Lokasi aset dihitung dari modul aplikasi sehingga tidak bergantung pada direktori kerja saat aplikasi dijalankan.
-
-Riwayat lokal ini dipakai bersama oleh browser yang membuka aplikasi di laptop yang sama dan belum memiliki login pengguna. Untuk kebutuhan penggunaan banyak akun, tambahkan autentikasi dan gunakan identitas akun sebagai `owner_id` pada penyimpanan riwayat. Database riwayat terpisah dari indeks resep, diabaikan oleh Git, dan tidak mengubah artefak evaluasi.
-
-## Menjalankan test
-
-```bash
-pytest -q
-```
-
-Test unit tidak membutuhkan model SBERT atau ChromaDB karena fokus pada parser, ingredient matching, coverage/WLC, dan threshold.
-
-Untuk smoke test penuh setelah dependencies/model tersedia:
-
-```bash
-python scripts/smoke_test.py
-```
-
-## Rebuild indeks
-
-Project sudah menyertakan indeks ChromaDB production. Jika ingin membangun ulang dari corpus:
-
-```bash
-python scripts/rebuild_index.py --force
-```
-
-## Blind evaluation
-
-Lihat `evaluation/README.md`. Workflow menghasilkan dua grading pass dengan urutan kandidat yang diacak dan file mapping privat yang tidak boleh dibuka selama grading.
-
-## Human evaluation
-
-`evaluation/human_evaluation_template.csv` digunakan ketika pemilik kantin mencoba aplikasi secara langsung. Evaluasi ini berbeda dari blind relevance judgment oleh peneliti: human evaluation menilai penggunaan aplikasi dan kelayakan rekomendasi dalam praktik.
-
-## Catatan data Yummy.co.id
-
-`data/evaluation_source/yummy_recipes_1300.csv` adalah sumber penyusunan query evaluasi. File matching/ground-truth lama tidak dibawa ke project final karena rancangan terbaru tidak menganggap satu resep sumber sebagai satu-satunya jawaban benar.
-
-## Perbaikan klarifikasi bahan (v1.0.1)
-
-Klarifikasi bahan dilakukan satu bahan pada satu waktu. Jawaban generik seperti `ya` atau `tidak` diproses secara deterministik ketika hanya satu bahan yang ditanyakan, sehingga Llama 3 tidak dapat menganggap bahan lain yang tidak ditanyakan sebagai bahan yang dikonfirmasi pengguna.
-
-Jawaban memiliki tiga status: dikonfirmasi, ditolak, atau belum jelas. Pertanyaan seperti `garam apa?` dan jawaban ragu seperti `mungkin ada` mempertahankan tahap klarifikasi; `garamnya ada` dikenali sebagai konfirmasi. Tombol konfirmasi tetap dapat digunakan untuk melanjutkan.
-
-Pengguna juga dapat menyebut bahan lain secara eksplisit saat menjawab. Jika yang ditanyakan adalah bawang putih, `ada, aku juga ada garam sama lada` menambahkan bawang putih, garam, dan lada. `tidak ada bawang putih, tapi aku punya garam sama lada` hanya menambahkan garam dan lada. Bahan baru diekstrak dari pernyataan kepemilikan pengguna menggunakan parser rule-based; keluaran Llama tetap dibatasi pada kandidat yang ditanyakan. Jika bahan yang ditanyakan belum dijawab, tambahan bahan dicatat selama tahap klarifikasi dan digabung saat pengguna melanjutkan. Input untuk pencarian ulang dibangun dari nama bahan yang sudah dinormalisasi agar kalimat penutup pada pesan awal tidak menghapus bahan tambahan.
-
-Ringkasan Llama menggunakan JSON dengan pembuka yang diizinkan dan daftar ID resep sesuai urutan hasil. Sistem menolak pembuka, ID, urutan, atau field tambahan yang tidak sesuai, lalu menggunakan fallback. Judul dan seluruh fakta resep selalu berasal dari data sistem.
-
-Langkah memasak disimpan lengkap saat rebuild indeks. Untuk indeks lama yang memotong langkah pada 2.000 karakter, aplikasi memulihkan teks dari corpus jika judul, daftar bahan, dan awalan langkah cocok secara unik. Lokasi corpus dapat diatur melalui `DAPURIA_CORPUS_PATH`. Pemulihan detail tidak mengubah skor atau urutan rekomendasi.
+Uji IndexedDB langsung di Chromium tersedia melalui `python tests/browser_history_smoke.py` menggunakan interpreter yang memiliki Playwright beserta browser Chromium. Uji menjalankan server sementara dengan retriever tiruan, menyimulasikan restart proses, menguji isolasi antarbrowser dan kegagalan penyimpanan, lalu menghentikan server uji. Dependency Playwright hanya untuk pengembangan dan tidak diperlukan pada deployment aplikasi.

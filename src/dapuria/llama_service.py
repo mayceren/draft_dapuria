@@ -15,6 +15,7 @@ from .preprocessing import (
     ingredient_matches,
     normalize_ingredient_name,
     parse_user_ingredients,
+    strip_reply_particles,
 )
 
 
@@ -128,10 +129,6 @@ class LlamaService:
         """
         confirmation = self.interpret_confirmation(reply, candidates)
         additional: list[str] = []
-        discourse = {
-            "ya", "iya", "y", "yes", "no", "oke", "ok", "boleh", "siap",
-            "lanjut", "skip", "makasih", "terima kasih", "thanks",
-        }
         # Keep decimal quantities and comma-separated inventory together. A
         # question, uncertain phrase or negation is handled by the inventory parser.
         groups = re.split(r"(?<!\d)\.|\.(?!\d)|[;\n]|\b(?:tapi|tetapi|sedangkan|namun)\b", reply, flags=re.IGNORECASE)
@@ -149,7 +146,7 @@ class LlamaService:
             if not ownership:
                 continue
             for item in parse_user_ingredients(group):
-                if item in discourse or item in confirmation.ingredients or any(
+                if item in confirmation.ingredients or any(
                     item == candidate.casefold() or item == candidate.casefold() + "nya"
                     for candidate in candidates
                 ):
@@ -169,10 +166,12 @@ class LlamaService:
 
     def interpret_confirmation(self, reply: str, candidates: list[str]) -> Confirmation:
         """Confirm explicitly named variants; keep questions and uncertainty pending."""
+        candidates = list(dict.fromkeys(name for candidate in candidates for name in parse_user_ingredients(candidate)))
         if not reply or not candidates:
             return Confirmation("unclear", [])
 
         reply_l = " ".join(reply.lower().strip().split()).strip(" .,!?:;")
+        reply_l = normalize_ingredient_name(reply_l)
         if "?" in reply or re.search(
             r"\b(?:apa|apakah|gimana|bagaimana|maksudnya|kenapa|berapa)\b|\byang mana\b",
             reply_l,
@@ -215,7 +214,7 @@ class LlamaService:
 
         # Only short, unambiguous replies confirm the single candidate.
         # Prefix matching wrongly treated "ada telur saja" as "ada garam".
-        short_reply = re.sub(r"\s+(ya|kok|nih|dong|sih|deh)$", "", reply_l)
+        short_reply = strip_reply_particles(reply_l)
         if short_reply in negative_phrases or short_reply in {
             "lanjut", "lewati", "skip", "belum", "habis", "sudah habis",
         }:
@@ -225,6 +224,8 @@ class LlamaService:
                 Confirmation("confirmed", [candidates[0]]) if len(candidates) == 1
                 else Confirmation("unclear", [])
             )
+        if not parse_user_ingredients(UNAVAILABLE.sub("", reply_l)):
+            return Confirmation("unclear", [])
 
         # Negation belongs to a clause, including words AFTER an ingredient.
         # Ambiguous clauses are treated conservatively, never as ownership.
@@ -249,10 +250,10 @@ class LlamaService:
                     for pattern in candidate_patterns.values():
                         named_clause = re.sub(pattern, lambda match: re.sub(r"nya$", "", match.group()), named_clause)
                     for item in parse_user_ingredients(named_clause):
-                        # A specific variant may answer a generic candidate, but
-                        # generic inventory cannot confirm an unmentioned variant.
-                        if (ingredient_matches(candidate, item)
-                                and re.search(rf"(?<!\w){re.escape(normalize_ingredient_name(candidate))}(?!\w)", item)
+                        # Preserve the product actually named in the answer.
+                        # Ownership of a powder or another sugar type does not
+                        # establish that the fresh/default ingredient is owned.
+                        if (re.search(rf"(?<!\w){re.escape(normalize_ingredient_name(candidate))}(?!\w)", item)
                                 and item not in explicitly_confirmed
                                 and not any(ingredient_matches(item, target)
                                             for denied_clause in denied
@@ -263,7 +264,7 @@ class LlamaService:
         # other ingredients must not negate it ("ada, tapi lada habis").
         generic_replies = []
         for clause in clauses:
-            short_clause = re.sub(r"\s+(ya|kok|nih|dong|sih|deh)$", "", clause)
+            short_clause = strip_reply_particles(clause)
             if short_clause in affirmative_phrases + negative_phrases + (
                 "lanjut", "lewati", "skip", "belum", "habis", "sudah habis",
                 "mungkin ada", "sepertinya ada", "kayaknya ada", "tidak yakin",
@@ -292,7 +293,8 @@ class LlamaService:
             return Confirmation(status, [])
 
         # A statement naming other inventory does not answer the pending question.
-        if EXPLICIT_AVAILABILITY.search(reply_l) or re.search(uncertain_pattern, reply_l):
+        if (EXPLICIT_AVAILABILITY.search(reply_l) or re.search(uncertain_pattern, reply_l)
+                or not any(re.search(pattern, reply_l) for pattern in candidate_patterns.values())):
             return Confirmation("unclear", [])
 
         # LLM parsing is only a fallback for more complex natural-language

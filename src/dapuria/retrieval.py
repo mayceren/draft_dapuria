@@ -8,7 +8,7 @@ import numpy as np
 
 from .config import Settings
 from .preprocessing import ingredient_matches
-from .recipe_ingredients import prepare_recipe_ingredients
+from .recipe_data import normalize_recipe
 
 
 def add_query_prefix(text: str) -> str:
@@ -46,12 +46,14 @@ class HybridRetriever:
             isinstance(name, str) for name in ingredient_names
         ):
             ingredient_names = []
-        return {
-            "title": meta.get("title", ""),
-            "ingredient_names": ingredient_names,
-            "steps_text": meta.get("steps_text", ""),
-            "num_ingredients": meta.get("num_ingredients"),
-        }
+        return normalize_recipe(
+            {
+                "title": meta.get("title", ""),
+                "ingredient_names": ingredient_names,
+                "steps_text": meta.get("steps_text", ""),
+                "num_ingredients": meta.get("num_ingredients"),
+            }
+        )
 
     def healthcheck(self) -> dict[str, Any]:
         return {
@@ -60,9 +62,6 @@ class HybridRetriever:
             "document_count": self.collection.count(),
             "chroma_dir": str(self.settings.chroma_dir),
         }
-
-    def _prepare_meta(self, meta: Mapping[str, Any] | None) -> dict[str, Any]:
-        return prepare_recipe_ingredients(self._parse_meta(meta), self.settings.corpus_path)
 
     def _semantic_candidates(
         self, user_text: str
@@ -84,7 +83,7 @@ class HybridRetriever:
 
         candidates: list[dict[str, Any]] = []
         for idx, recipe_id in enumerate(results["ids"][0]):
-            meta = self._prepare_meta(metadatas[0][idx])
+            meta = self._parse_meta(metadatas[0][idx])
             candidates.append(
                 {
                     "id": recipe_id,
@@ -105,7 +104,7 @@ class HybridRetriever:
             ):
                 raise RuntimeError("Chroma get did not return required fields.")
             self._all_docs_cache = [
-                (doc_id, self._prepare_meta(meta), document, embedding)
+                (doc_id, self._parse_meta(meta), document, embedding)
                 for doc_id, meta, document, embedding in zip(
                     raw["ids"], raw["metadatas"], raw["documents"], raw["embeddings"]
                 )

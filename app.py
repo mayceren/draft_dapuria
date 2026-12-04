@@ -18,10 +18,21 @@ if str(SRC) not in sys.path:
 
 from dapuria import RecipeService, Settings
 from dapuria.chat_history import STATE_KEYS, ChatHistoryStore
+from dapuria.ingredient_clarification import (
+    TYPE_CLARIFICATIONS,
+    expand_type_reply,
+    refine_type_inventory,
+    update_type_inventory,
+)
 from dapuria.llama_service import LlamaService
-from dapuria.pantry import update_inventory
+from dapuria.pantry import is_inventory_command, update_inventory
 from dapuria.preferences import ingredient_is_excluded, update_preferences
-from dapuria.preprocessing import parse_user_ingredients
+from dapuria.preprocessing import (
+    input_feedback,
+    is_confirmation_reply,
+    parse_user_ingredients,
+    parse_user_input,
+)
 from dapuria.ui import (
     MAIN_LOGO,
     activity,
@@ -42,7 +53,7 @@ OWNER_ID = "local"
 
 @st.cache_resource(show_spinner=False)
 def load_services():
-    settings = Settings(selection_policy=os.getenv("DAPURIA_SELECTION_POLICY", "pantry"))
+    settings = Settings()
     service = RecipeService(settings)
     llama = LlamaService(settings)
     return settings, service, llama
@@ -58,7 +69,7 @@ def reset_chat() -> None:
     st.session_state.phase = "await_query"
     st.session_state.pending = None
     st.session_state.latest_result = None
-    st.session_state.selected_result = None
+    st.session_state.selected_result_index = None
     st.session_state.inventory = []
     st.session_state.submission = None
     st.session_state.excluded_ingredients = []
@@ -77,14 +88,27 @@ def persist_chat() -> None:
         st.session_state.history_error = "Riwayat belum tersimpan. Percakapan tetap bisa dilanjutkan di sesi ini."
 
 
-def finish_turn() -> None:
+def finish_turn(*, attach_result: bool = True) -> None:
     st.session_state.submission = None
     messages = st.session_state.messages
-    if (messages and messages[-1]["role"] == "assistant"
+    if (attach_result and messages and messages[-1]["role"] == "assistant"
             and st.session_state.latest_result and st.session_state.phase == "await_query"):
         messages[-1]["result"] = st.session_state.latest_result
     persist_chat()
     st.rerun()
+
+
+def clarify_ingredient_type() -> None:
+    for item in st.session_state.inventory:
+        if ingredient_is_excluded(item, st.session_state.excluded_ingredients):
+            continue
+        for kind, clarification in TYPE_CLARIFICATIONS.items():
+            if item == clarification.ingredient:
+                st.session_state.phase = "await_confirmation"
+                st.session_state.pending = {"kind": kind}
+                st.session_state.latest_result = None
+                st.session_state.messages.append({"role": "assistant", "content": clarification.question})
+                finish_turn()
 
 
 def open_chat(conversation_id: str) -> bool:
@@ -101,7 +125,7 @@ def open_chat(conversation_id: str) -> bool:
     for key in STATE_KEYS:
         st.session_state[key] = snapshot[key]
     st.session_state.conversation_id = conversation_id
-    st.session_state.selected_result = None
+    st.session_state.selected_result_index = None
     st.session_state.submission = None
     st.query_params["chat"] = conversation_id
     return True
@@ -131,16 +155,24 @@ def processing_guard():
 
 
 def queue_message(text: str | None = None) -> None:
+    browser_store = st.session_state.get("browser_history")
+    if browser_store and browser_store.syncing and not browser_store.error:
+        return
     if st.session_state.submission is None:
         value = text if text is not None else st.session_state.get("chat_composer", "")
         if value and value.strip():
+            st.session_state.selected_result_index = None
             st.session_state.submission = {"kind": "message", "text": value.strip()}
+
+
+def select_past_result(message_index: int | None) -> None:
+    st.session_state.selected_result_index = message_index
 
 
 def continue_chat() -> None:
     st.session_state.phase = "await_query"
     st.session_state.latest_result = None
-    st.session_state.selected_result = None
+    st.session_state.selected_result_index = None
     persist_chat()
 
 
@@ -209,7 +241,7 @@ for key, default in {
     "phase": "await_query",
     "pending": None,
     "latest_result": None,
-    "selected_result": None,
+    "selected_result_index": None,
     "history_error": None,
     "inventory": [],
     "submission": None,
@@ -221,12 +253,33 @@ for key, default in {
 
 render_header()
 
-try:
-    history = load_history(os.getenv("DAPURIA_HISTORY_PATH", str(ROOT / "data" / "local_history" / "chats.sqlite3")))
-except (OSError, sqlite3.Error):
-    LOGGER.exception("Could not initialize history")
-    history = None
-    st.session_state.history_error = "Penyimpanan riwayat belum tersedia. Chat tetap bisa digunakan selama sesi ini."
+history_backend = os.getenv("DAPURIA_HISTORY_BACKEND", "browser").strip().lower()
+if history_backend == "browser":
+    from dapuria.browser_storage import connect_browser_history
+
+    history = connect_browser_history()
+    redirected = history.redirects.pop(st.session_state.get("conversation_id"), None)
+    if redirected:
+        open_chat(redirected)
+    if history.refreshed:
+        history.refreshed = False
+        active_id = st.session_state.get("conversation_id")
+        if active_id and st.session_state.messages and st.session_state.submission is None:
+            refreshed = history.load(OWNER_ID, active_id)
+            if refreshed is None:
+                reset_chat()
+            elif refreshed != {key: st.session_state[key] for key in STATE_KEYS}:
+                open_chat(active_id)
+elif history_backend == "sqlite":
+    try:
+        history = load_history(os.getenv("DAPURIA_HISTORY_PATH", str(ROOT / "data" / "local_history" / "chats.sqlite3")))
+    except (OSError, sqlite3.Error):
+        LOGGER.exception("Could not initialize history")
+        history = None
+        st.session_state.history_error = "Penyimpanan riwayat belum tersedia. Chat tetap bisa digunakan selama sesi ini."
+else:
+    st.error("DAPURIA_HISTORY_BACKEND harus browser atau sqlite.")
+    st.stop()
 
 requested_chat = st.query_params.get("chat")
 if "conversation_id" not in st.session_state:
@@ -236,7 +289,9 @@ elif (requested_chat and requested_chat != st.session_state.conversation_id
       and not open_chat(requested_chat)):
     reset_chat()
 
-busy = st.session_state.submission is not None
+busy = st.session_state.submission is not None or (
+    history_backend == "browser" and history.syncing and not history.error
+)
 conversations = []
 if history is not None:
     try:
@@ -281,8 +336,18 @@ with st.sidebar:
                                      width="stretch", disabled=busy, on_change="rerun"), \
                     st.container(key=f"history_actions_{item['id']}"):
                 history_actions(item)
-        # st.divider()
-        # st.caption("Riwayat tersimpan lokal di perangkat yang menjalankan Dapuria.")
+    if history is not None:
+        st.divider()
+        st.caption("Riwayat tersimpan di browser ini." if history_backend == "browser"
+                   else "Riwayat tersimpan di perangkat yang menjalankan server Dapuria.")
+        if history_backend == "browser":
+            if history.error:
+                st.warning(history.error)
+                st.button("Coba simpan lagi", key="retry_history", on_click=history.retry)
+            elif history.syncing:
+                st.caption("Menyimpan riwayat…")
+            if history.notice:
+                st.info(history.notice)
     if st.session_state.history_error:
         st.warning(st.session_state.history_error)
 
@@ -315,10 +380,16 @@ for index, message in enumerate(st.session_state.messages):
     with chat_bubble(message["role"], bubble_key):
         st.markdown(message["content"])
         saved_result = message.get("result")
-        if (saved_result and saved_result != st.session_state.latest_result
-                and st.session_state.phase == "await_query"
-                and st.button("Lihat rekomendasi ini", key=f"past_result_{index}", icon=":material/restaurant:", disabled=busy)):
-            st.session_state.selected_result = saved_result
+        if saved_result and (not completed or saved_result != st.session_state.latest_result):
+            st.button("Lihat rekomendasi ini", key=f"past_result_{index}", icon=":material/restaurant:",
+                      disabled=busy, on_click=select_past_result, args=(index,))
+    if saved_result and st.session_state.selected_result_index == index:
+        with st.container(key=f"past_recommendations_{index}"):
+            st.info("Kamu sedang melihat rekomendasi sebelumnya dalam percakapan ini.", icon="🕰️")
+            st.button("Kembali ke hasil terbaru" if completed else "Kembali ke percakapan",
+                      key="show_latest", disabled=busy, on_click=select_past_result, args=(None,))
+            if saved_result.get("status") == "ok":
+                render_results(saved_result)
 
 if st.session_state.excluded_ingredients:
     st.caption("Bahan yang dihindari: " + ", ".join(st.session_state.excluded_ingredients))
@@ -327,23 +398,28 @@ if not completed and st.session_state.inventory:
     st.caption("Bahan saat ini: " + ", ".join(st.session_state.inventory))
 
 prompt_text = "Aku punya nasi sama telur..."
-if st.session_state.phase == "await_confirmation":  
-    prompt_text = "Ada bahan pelengkapnya? Boleh sebut bahan lain juga"
-elif st.session_state.inventory:
+if st.session_state.inventory:
     prompt_text = "Tambahkan bahan atau batasan, atau ketik cari resep"
 
 if st.session_state.phase == "await_confirmation":
-    prompt_text = "Ada bahan pelengkapnya? Boleh sebut bahan lain juga"
-
-if st.session_state.phase == "await_confirmation":
-    st.info("Cek satu bahan pelengkap dulu, ya. Kamu juga boleh menyebut bahan lain yang tersedia.", icon="🧄")
-    pending_candidates = (st.session_state.pending or {}).get("candidate_staples", [])
-    if len(pending_candidates) == 1:
-        yes_col, no_col = st.columns(2)
-        yes_col.button("Ada, tambahkan", use_container_width=True, type="primary",
-                       disabled=busy, on_click=queue_message, args=("iya",))
-        no_col.button("Tidak ada, lanjut saja", use_container_width=True,
-                      disabled=busy, on_click=queue_message, args=("tidak ada",))
+    pending = st.session_state.pending or {}
+    clarification = TYPE_CLARIFICATIONS.get(pending.get("kind"))
+    if clarification:
+        prompt_text = f"Jenis {clarification.ingredient}nya apa? Boleh sebutkan jenis lain"
+        st.info(f"Pilih jenis {clarification.ingredient}mu. Untuk jenis lain, ketik namanya, "
+                f"misalnya {clarification.example}.", icon="🥣")
+        for column, name in zip(st.columns(len(clarification.choices)), clarification.choices):
+            column.button(name.capitalize(), key=f"{pending['kind']}_{name}", use_container_width=True,
+                          disabled=busy, on_click=queue_message, args=(name,))
+    else:
+        prompt_text = "Ada bahan pelengkapnya? Boleh sebut bahan lain juga"
+        st.info("Cek satu bahan pelengkap dulu, ya. Kamu juga boleh menyebut bahan lain yang tersedia.", icon="🧄")
+        if len(pending.get("candidate_staples", [])) == 1:
+            yes_col, no_col = st.columns(2)
+            yes_col.button("Ada, tambahkan", use_container_width=True, type="primary",
+                           disabled=busy, on_click=queue_message, args=("iya",))
+            no_col.button("Tidak ada, lanjut saja", use_container_width=True,
+                          disabled=busy, on_click=queue_message, args=("tidak ada",))
 
 if not completed:
     st.chat_input(prompt_text, key="chat_composer", disabled=busy,
@@ -352,12 +428,28 @@ if not completed:
 submission = st.session_state.submission
 if submission:
     with processing_guard():
-        st.session_state.selected_result = None
+        st.session_state.selected_result_index = None
         user_message = submission["text"]
         st.session_state.messages.append({"role": "user", "content": user_message})
-        preferences = update_preferences(st.session_state.excluded_ingredients, user_message)
+        type_kind = (st.session_state.pending or {}).get("kind")
+        is_type_reply = st.session_state.phase == "await_confirmation" and type_kind in TYPE_CLARIFICATIONS
+        inventory_message = expand_type_reply(user_message, type_kind) if is_type_reply else user_message
+        preferences = update_preferences(st.session_state.excluded_ingredients, inventory_message)
+        parsed_input = parse_user_input(inventory_message)
+        clean_inventory = update_inventory(st.session_state.inventory, "")
+        proposed_inventory = update_inventory(clean_inventory, preferences.inventory_text)
+        st.session_state.inventory = clean_inventory
+        meaningful_input = (
+            bool(parsed_input.ingredients) or preferences.has_directive
+            or proposed_inventory != clean_inventory or is_inventory_command(preferences.inventory_text)
+            or (st.session_state.phase == "await_confirmation" and is_confirmation_reply(user_message))
+        )
+        if not meaningful_input:
+            st.session_state.messages.append({"role": "assistant", "content": input_feedback(parsed_input)})
+            finish_turn(attach_result=False)
         st.session_state.excluded_ingredients = preferences.excluded
-        is_confirmation = st.session_state.phase == "await_confirmation" and not preferences.has_directive
+        is_confirmation = (st.session_state.phase == "await_confirmation"
+                           and not is_type_reply and not preferences.has_directive)
         if not is_confirmation:
             if st.session_state.pending and preferences.has_directive:
                 candidates = st.session_state.pending.get("candidate_staples", [])
@@ -368,7 +460,14 @@ if submission:
             inventory_text = preferences.inventory_text
             if preferences.has_directive and inventory_text.strip(" ,.!?").lower() in {"iya", "ya", "oke", "ok"}:
                 inventory_text = ""
-            st.session_state.inventory = update_inventory(st.session_state.inventory, inventory_text)
+            if is_type_reply:
+                if "?" in user_message:
+                    inventory_text = ""
+                st.session_state.inventory = update_type_inventory(st.session_state.inventory, inventory_text, type_kind)
+            else:
+                st.session_state.inventory = refine_type_inventory(
+                    proposed_inventory
+                )
             st.session_state.phase = "await_query"
             st.session_state.pending = None
             st.session_state.latest_result = None
@@ -377,6 +476,7 @@ if submission:
                            if preferences.excluded else "Belum ada bahan yang bisa dicari. Sebutkan bahan yang kamu punya, ya.")
                 st.session_state.messages.append({"role": "assistant", "content": content})
                 finish_turn()
+            clarify_ingredient_type()
         with chat_bubble("user", "incoming"):
             st.write(user_message)
         persist_chat()
@@ -404,7 +504,8 @@ if submission:
                 )
                 st.session_state.latest_result = None
             else:
-                candidates = service.clarification_candidates(result)
+                candidates = ([] if preferences.has_directive or is_type_reply
+                              else service.clarification_candidates(result))
                 if candidates:
                     with activity("Mengecek satu bahan pelengkap…"):
                         question = llama.clarification_question(
@@ -426,6 +527,11 @@ if submission:
                     payload = service.build_grounded_payload(result)
                     with activity("Merangkai pilihan resep untukmu…"):
                         assistant_text = llama.grounded_summary(payload)
+                    if preferences.has_directive:
+                        assistant_text = (
+                            f"Aku carikan resep tanpa **{', '.join(preferences.excluded)}**.\n\n"
+                            if preferences.excluded else "Siap, batasan bahanmu sudah diperbarui.\n\n"
+                        ) + assistant_text
                     st.session_state.messages.append(
                         {"role": "assistant", "content": assistant_text}
                     )
@@ -436,7 +542,7 @@ if submission:
             candidates = pending.get("candidate_staples", [])
             reply = llama.interpret_clarification_reply(user_message, candidates)
             confirmation = reply.confirmation
-            previous_extras = pending.get("additional_ingredients", [])
+            previous_extras = update_inventory(pending.get("additional_ingredients", []), "")
             updated_extras = update_inventory(previous_extras, user_message)
             additional = list(dict.fromkeys(
                 [item for item in previous_extras if item in updated_extras]
@@ -446,13 +552,15 @@ if submission:
             original_ingredients = pending.get("base_inventory", (initial_result or {}).get(
                 "user_ingredients", parse_user_ingredients(pending.get("original_query", ""))
             ))
-            previous = pending.get("retained_ingredients", original_ingredients)
+            previous = update_inventory(pending.get("retained_ingredients", original_ingredients), "")
             updated = update_inventory(previous, user_message)
             retained = [item for item in previous if item in updated]
             pending["retained_ingredients"] = retained
             st.session_state.inventory = list(dict.fromkeys(retained + additional))
             pending["additional_ingredients"] = additional
+            st.session_state.inventory = refine_type_inventory(st.session_state.inventory)
             if confirmation.status == "unclear":
+                clarify_ingredient_type()
                 st.session_state.pending = pending
                 assistant_text = (
                     f"Aku belum bisa memastikan dari jawabanmu. Ada **{', '.join(candidates)}** juga? "
@@ -470,11 +578,13 @@ if submission:
             confirmed = confirmation.ingredients
             added = [item for item in dict.fromkeys(confirmed + additional)
                      if item not in retained]
-            st.session_state.inventory = list(dict.fromkeys(retained + added))
+            st.session_state.inventory = refine_type_inventory(list(dict.fromkeys(retained + added)))
+            clarify_ingredient_type()
             combined_query = ", ".join(st.session_state.inventory)
 
             # Reuse the exact initial result when no ingredient was added.
-            if st.session_state.inventory == original_ingredients and initial_result is not None:
+            if (st.session_state.inventory == original_ingredients and initial_result is not None
+                    and initial_result.get("user_ingredients") == st.session_state.inventory):
                 result = initial_result
             else:
                 with activity("Mencocokkan bahan tambahan dengan resep…"):
@@ -511,15 +621,8 @@ if submission:
         finish_turn()
 
 # Cards and dialogs use the original ranked data, never LLM-generated details.
-result = st.session_state.selected_result or (
-    st.session_state.latest_result if st.session_state.phase == "await_query" else None
-)
-if st.session_state.selected_result:
-    st.info("Kamu sedang melihat rekomendasi sebelumnya dalam percakapan ini.", icon="🕰️")
-    if st.button("Kembali ke hasil terbaru", key="show_latest"):
-        st.session_state.selected_result = None
-        st.rerun()
-if result and result.get("status") == "ok":
+result = st.session_state.latest_result if completed else None
+if st.session_state.selected_result_index is None and result and result.get("status") == "ok":
     render_results(result)
 
 if completed:

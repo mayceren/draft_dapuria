@@ -32,7 +32,7 @@ def main() -> None:
         description="Rebuild the ChromaDB index from the cleaned 5,000-recipe corpus."
     )
     parser.add_argument(
-        "--corpus", default=str(ROOT / "data" / "corpus" / "resep_5000_clean_SAFE.csv")
+        "--corpus", default=str(ROOT / "data" / "corpus" / "recipes.csv")
     )
     parser.add_argument("--chroma-dir", default=str(ROOT / "data" / "chroma_db"))
     parser.add_argument("--batch-size", type=int, default=256)

@@ -15,8 +15,4 @@ package-dir = {"" = "src"}
 where = ["src"]
 
 [tool.setuptools.package-data]
-dapuria = ["assets/*.css", "assets/image/*.png"]
-
-[tool.pytest.ini_options]
-testpaths = ["tests"]
-pythonpath = ["src"]
+dapuria = ["assets/*.css", "assets/*.js", "assets/image/*.png"]

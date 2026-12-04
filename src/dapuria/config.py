@@ -21,7 +21,7 @@ class Settings:
     )
     collection_name: str = os.getenv("DAPURIA_COLLECTION_NAME", "resep_masakan")
     corpus_path: Path = Path(
-        os.getenv("DAPURIA_CORPUS_PATH", str(PROJECT_ROOT / "data" / "corpus" / "resep_5000_clean_SAFE.csv"))
+        os.getenv("DAPURIA_CORPUS_PATH", str(PROJECT_ROOT / "data" / "corpus" / "recipes.csv"))
     )
 
     top_k_sbert: int = int(os.getenv("DAPURIA_TOP_K_SBERT", "50"))
@@ -29,8 +29,6 @@ class Settings:
     semantic_weight: float = float(os.getenv("DAPURIA_SEMANTIC_WEIGHT", "0.9"))
     ingredient_weight: float = float(os.getenv("DAPURIA_INGREDIENT_WEIGHT", "0.1"))
     top_n: int = int(os.getenv("DAPURIA_TOP_N", "5"))
-    # CLI/evaluation retains WLC order; app.py explicitly defaults to pantry mode.
-    selection_policy: str = os.getenv("DAPURIA_SELECTION_POLICY", "wlc")
 
     min_ingredient_count: int = int(os.getenv("DAPURIA_MIN_INGREDIENT_COUNT", "1"))
 
@@ -39,8 +37,6 @@ class Settings:
     ollama_timeout_seconds: int = int(os.getenv("DAPURIA_OLLAMA_TIMEOUT", "60"))
 
     def validate(self) -> None:
-        if self.selection_policy not in {"wlc", "pantry"}:
-            raise ValueError("selection_policy must be 'wlc' or 'pantry'")
         if self.top_k_sbert < 1:
             raise ValueError("top_k_sbert must be >= 1")
         if self.max_keyword_extra < 0:

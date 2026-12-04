@@ -1,0 +1,2 @@
+n_queries,acceptable_success_at_5,strong_success_at_5,acceptable_precision_at_5,ndcg_at_5
+70,0.7714285714285,0.6285714285714,0.7142857142857,0.7067080902647

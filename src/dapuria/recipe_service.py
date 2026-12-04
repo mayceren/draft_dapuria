@@ -5,10 +5,14 @@ from typing import Any
 
 from .config import Settings
 from .preferences import ingredient_is_excluded, update_preferences
-from .preprocessing import ingredient_matches, parse_user_ingredients
+from .preprocessing import (
+    ingredient_matches,
+    input_feedback,
+    parse_user_ingredients,
+    parse_user_input,
+)
+from .recipe_data import normalize_recipe
 from .recipe_details import RecipeDetails
-from .recipe_ingredients import prepare_recipe_ingredients
-from .recipe_selection import select_pantry_recipes
 from .reranking import (
     coverage_stats,
     harmonic_efficiency,
@@ -16,6 +20,7 @@ from .reranking import (
     weighted_linear_score,
 )
 from .retrieval import HybridRetriever
+from .selection import select_recommendations
 from .validation import is_relevant_enough, validate_initial
 
 COMMON_STAPLES = [
@@ -46,7 +51,6 @@ class RecipeService:
             "semantic_weight": self.settings.semantic_weight,
             "ingredient_weight": self.settings.ingredient_weight,
             "top_n": self.settings.top_n,
-            "selection_policy": self.settings.selection_policy,
         }
         return data
 
@@ -55,13 +59,15 @@ class RecipeService:
     ) -> tuple[list[dict[str, Any]], list[str]]:
         top_n = top_n or self.settings.top_n
         user_ingredients = parse_user_ingredients(user_text)
+        if not user_ingredients:
+            return [], []
 
         canonical_query = ", ".join(user_ingredients)
 
-        candidates = self.retriever.retrieve(
-            canonical_query,
-            user_ingredients,
-        )
+        candidates = [
+            normalize_recipe(candidate)
+            for candidate in self.retriever.retrieve(canonical_query, user_ingredients)
+        ]
 
         if not candidates:
             return [], user_ingredients
@@ -69,7 +75,6 @@ class RecipeService:
         normalized = minmax_normalize([row["sbert_score"] for row in candidates])
         ranked: list[dict[str, Any]] = []
         for candidate, semantic_norm in zip(candidates, normalized):
-            candidate = prepare_recipe_ingredients(candidate, self.settings.corpus_path)
             stats = coverage_stats(user_ingredients, candidate["ingredient_names"])
             efficiency = harmonic_efficiency(
                 stats["coverage_recipe"], stats["coverage_user"]
@@ -115,7 +120,7 @@ class RecipeService:
                 **metadata,
                 "status": status,
                 "user_ingredients": [],
-                "message": "Belum ada bahan yang terdeteksi. Masukkan bahan yang kamu miliki, dipisahkan dengan koma.",
+                "message": input_feedback(parse_user_input(user_text)),
             }
         if not valid and status == "need_main_ingredient":
             return {
@@ -142,16 +147,17 @@ class RecipeService:
         # bukan hanya candidate peringkat pertama.
         valid_results = [
             row for row in ranked_results
-            if not any(ingredient_is_excluded(name, excluded) for name in row["ingredient_names"])
+            if not any(
+                ingredient_is_excluded(name, excluded)
+                for name in row["ingredient_names"] + row.get("source_ingredient_names", [])
+            )
             and is_relevant_enough(row, parsed)
         ]
 
-        # The app may favor fewer missing items and distinct recipe families.
-        # Evaluation mode retains the WLC ordering and the same score formula.
-        selected = (select_pantry_recipes(valid_results, parsed, requested_top_n)
-                    if self.settings.selection_policy == "pantry" else valid_results[:requested_top_n])
+        # Select practical, distinct dishes only after validating the whole pool.
         results = [
-            self.details.restore_steps(row) for row in selected
+            self.details.restore_steps(row)
+            for row in select_recommendations(valid_results, requested_top_n)
         ]
 
         if not results:

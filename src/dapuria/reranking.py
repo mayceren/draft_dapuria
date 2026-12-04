@@ -1,16 +1,14 @@
 from __future__ import annotations
 
 from typing import Any
-
 import numpy as np
 
-from .preprocessing import clean_recipe_ingredients, ingredient_matches
+from .preprocessing import ingredient_matches
 
 
 def coverage_stats(
     user_ingredients: list[str], recipe_ingredients: list[str]
 ) -> dict[str, Any]:
-    recipe_ingredients = clean_recipe_ingredients(recipe_ingredients)
     if not recipe_ingredients:
         return {
             "coverage_recipe": 0.0,
