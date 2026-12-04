@@ -1,0 +1,35 @@
+{
+  "utility": "binary",
+  "budget": 2,
+  "cost": 0.05,
+  "prior": 0.5,
+  "seed": 2026,
+  "dev_manifest_sha256": "291f87c28167ab7d6dcc388fdd2505c68f0360ba9a6ebf50e30cc397d7b1b773",
+  "test_manifest_sha256": "ffd37dde2a6f9c2be4c6fe2a57fd9122f6bcc44b09a8561b0a1784e10aefb8e8",
+  "corpus_sha256": "fd427cc3d8747d3001782c5f9e327ed43142071be324317e96f0ea975bb2c780",
+  "development_commit": "9a606a09025836a86ebebb9bb845a03b77b8fbba",
+  "development_run_id": 47262943203,
+  "development_n": 40,
+  "development_cfac2": {
+    "binary": {
+      "actual_success5": 0.45,
+      "confirmed_success5": 0.175,
+      "turns": 0.25,
+      "backend_calls": 15.875
+    },
+    "reciprocal": {
+      "actual_success5": 0.425,
+      "confirmed_success5": 0.175,
+      "turns": 0.575,
+      "backend_calls": 15.875
+    }
+  },
+  "dependencies": {
+    "numpy": "2.4.6",
+    "chromadb": "1.5.9",
+    "sentence-transformers": "5.7.0"
+  },
+  "selection_rule": "Max actual Success@5, then min turns, then min backend calls, then binary",
+  "primary_contrast": "cfac2_minus_frequency / actual_success5",
+  "final_test_n": 200
+}
