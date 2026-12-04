@@ -1,0 +1,50 @@
+# Exploratory development only; v1 final test is not evaluated.
+name: CFAC v2 development comparison
+on:
+  push:
+    branches:
+      - research/icghit-cfac
+    paths:
+      - '.github/workflows/icghit-v2-development.yml'
+permissions:
+  contents: read
+jobs:
+  v2-development:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        budget: [2, 5]
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      BUDGET: ${{ matrix.budget }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'numpy==2.4.6' 'chromadb==1.5.9' 'sentence-transformers==5.7.0' 'pytest>=8,<9'
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py tests/test_cfac_final_gate.py tests/test_cfac_oracle.py tests/test_cfac_v2.py -q
+      - name: Regenerate frozen development manifest
+        run: |
+          python evaluation/icghit/build_manifest.py /tmp/icghit-v2-manifests
+          echo '291f87c28167ab7d6dcc388fdd2505c68f0360ba9a6ebf50e30cc397d7b1b773  /tmp/icghit-v2-manifests/dev.jsonl' | sha256sum -c -
+          mkdir -p /tmp/icghit-v2-meta
+          python -m pip freeze > /tmp/icghit-v2-meta/dependencies.txt
+          find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-v2-meta/index_hashes_before.txt
+      - name: Run six v2 methods on 40 development scenarios
+        run: |
+          python evaluation/icghit/run_v2_dev.py /tmp/icghit-v2-manifests/dev.jsonl /tmp/icghit-v2 --budget "$BUDGET"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: icghit-v2-dev-budget-${{ matrix.budget }}
+          path: |
+            /tmp/icghit-v2/
+            /tmp/icghit-v2-meta/
+          if-no-files-found: warn
