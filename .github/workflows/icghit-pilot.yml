@@ -1,0 +1,55 @@
+name: CFAC backend smoke pilot
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - research/icghit-cfac
+    paths:
+      - '.github/workflows/icghit-pilot.yml'
+permissions:
+  contents: read
+jobs:
+  smoke-pilot:
+    if: github.ref == 'refs/heads/research/icghit-cfac'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'numpy>=1.26,<3' 'chromadb>=0.5,<2' 'sentence-transformers>=3,<6' 'pytest>=8,<9'
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py -q
+      - name: Freeze manifests and select four development smoke scenarios
+        run: |
+          python evaluation/icghit/build_manifest.py /tmp/icghit-manifests
+          mkdir -p /tmp/icghit-smoke
+          python - <<'PY'
+          import json
+          from pathlib import Path
+          dev = Path('/tmp/icghit-manifests/dev.jsonl').read_text().splitlines()
+          chosen = {}
+          for line in dev:
+              chosen.setdefault(json.loads(line)['target_mask_pct'], line)
+          assert len(chosen) == 4
+          Path('/tmp/icghit-smoke/dev_smoke.jsonl').write_text('\n'.join(chosen.values())+'\n')
+          PY
+          cp /tmp/icghit-manifests/manifest_metadata.json /tmp/icghit-smoke/
+          find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-smoke/index_hashes_before.txt
+          python -m pip freeze > /tmp/icghit-smoke/dependencies.txt
+      - name: Evaluate actual Dapuria backend (development smoke only)
+        run: |
+          python evaluation/icghit/run.py /tmp/icghit-smoke/dev_smoke.jsonl /tmp/icghit-smoke/results.jsonl --budget 2 --cost 0.05 --prior 0.5
+          python evaluation/icghit/analyze.py /tmp/icghit-smoke/dev_smoke.jsonl /tmp/icghit-smoke/results.jsonl /tmp/icghit-smoke/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: icghit-backend-smoke
+          path: /tmp/icghit-smoke
+          if-no-files-found: warn
