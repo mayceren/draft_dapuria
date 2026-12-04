@@ -1,0 +1,52 @@
+# Development-only comparison (final test must remain unrun).
+name: CFAC development comparison
+on:
+  push:
+    branches:
+      - research/icghit-cfac
+    paths:
+      - '.github/workflows/icghit-development.yml'
+permissions:
+  contents: read
+jobs:
+  development:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        utility: [binary, reciprocal]
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      UTILITY_MODE: ${{ matrix.utility }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'numpy>=1.26,<3' 'chromadb>=0.5,<2' 'sentence-transformers>=3,<6' 'pytest>=8,<9'
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py -q
+      - name: Regenerate and verify frozen manifests
+        run: |
+          python evaluation/icghit/build_manifest.py /tmp/icghit-manifests
+          echo '291f87c28167ab7d6dcc388fdd2505c68f0360ba9a6ebf50e30cc397d7b1b773  /tmp/icghit-manifests/dev.jsonl' | sha256sum -c -
+          echo 'ffd37dde2a6f9c2be4c6fe2a57fd9122f6bcc44b09a8561b0a1784e10aefb8e8  /tmp/icghit-manifests/test.jsonl' | sha256sum -c -
+          mkdir -p /tmp/icghit-dev
+          cp /tmp/icghit-manifests/dev.jsonl /tmp/icghit-dev/
+          cp /tmp/icghit-manifests/manifest_metadata.json /tmp/icghit-dev/
+          find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-dev/index_hashes_before.txt
+          python -m pip freeze > /tmp/icghit-dev/dependencies.txt
+      - name: Run development scenarios only
+        run: |
+          python evaluation/icghit/run.py /tmp/icghit-dev/dev.jsonl /tmp/icghit-dev/results.jsonl --budget 2 --cost 0.05 --prior 0.5 --utility "$UTILITY_MODE"
+          python evaluation/icghit/analyze.py /tmp/icghit-dev/dev.jsonl /tmp/icghit-dev/results.jsonl /tmp/icghit-dev/summary.json
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: icghit-development-${{ matrix.utility }}
+          path: /tmp/icghit-dev
+          if-no-files-found: warn
