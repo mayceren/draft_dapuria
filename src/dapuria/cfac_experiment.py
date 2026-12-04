@@ -32,7 +32,10 @@ class Backend:
     Confirmed absence is not a dietary exclusion. Only confirmed positive
     ingredients are passed to the recommendation backend.
     """
-    def __init__(self, service, initial):
+    def __init__(self, service, initial, utility_mode="binary"):
+        if utility_mode not in ("binary", "reciprocal"):
+            raise ValueError("Unknown utility mode")
+        self.utility_mode = utility_mode
         self.service = service
         self.initial = tuple(dict.fromkeys(initial))
         self.calls = 0
@@ -52,7 +55,12 @@ class Backend:
 
     def utility(self, state):
         rows = self.recommend(state.available).get("results", [])
-        return float(any(feasible(r, state.available) for r in rows))
+        if self.utility_mode == "binary":
+            return float(any(feasible(r, state.available) for r in rows))
+        # Reward reductions in the minimum number of unconfirmed requirements.
+        # Actual pantry is never consulted here; only confirmed names count.
+        return max((1.0 / (1 + len(missing(r["ingredient_names"], state.available)))
+                    for r in rows if r["ingredient_names"]), default=0.0)
 
     def candidates(self, state):
         result = self.recommend(state.available)
@@ -67,7 +75,7 @@ class Backend:
                         counts[staple] += 1
         return tuple(name for name, _ in counts.most_common())
 
-def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=0):
+def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=0, utility_mode="binary"):
     """Simulated truthful binary replies; no LLM or human participants.
     Original is the single-question policy, not a reproduction of all UI paths.
     Binary replies refer to exact normalized staple names in the manifest;
@@ -77,7 +85,7 @@ def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=
     if method not in METHODS or budget < 0:
         raise ValueError("Invalid method or budget")
     start = perf_counter()
-    backend = Backend(service, scenario.initial)
+    backend = Backend(service, scenario.initial, utility_mode)
     actual = frozenset(scenario.actual)
     available = frozenset(scenario.initial)
     state = PantryState(available, frozenset(), frozenset(COMMON_STAPLES) - available)
