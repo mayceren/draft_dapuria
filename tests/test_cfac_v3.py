@@ -46,3 +46,53 @@ def test_full_disclosure_recovers_new_main_ingredient():
     assert r["confirmed_success5"]==1
     assert r["disclosed_count"]==2
     assert r["items_asked"]==0 and r["turns"]==0
+
+
+def test_optimized_targets_match_reference_and_avoid_hypothetical_scans():
+    from dapuria.cfac_v3 import targets,canonical
+    from dapuria.cfac import PantryState
+    class CountingIndex(TinyIndex):
+        def __init__(self):
+            self.calls=[]
+        def covered(self,name):
+            self.calls.append(name)
+            return super().covered(name)
+    index=CountingIndex()
+    session=index.session(["nasi"])
+    states=[session.state(),session.state().resolve("garam",True),
+            session.state().resolve("garam",False)]
+    for state in states:
+        covered=frozenset().union(*(index.covered(a) for a in state.available))
+        reference={}
+        for m,score,rid,i,absent,valid in session.rank(state.available):
+            if not m or not index.names[i]&covered:
+                continue
+            q=frozenset(canonical(n) for n in absent)
+            if not q or not q<=state.unknown:
+                continue
+            known=sum(bool(index.names[i]&index.covered(a)) for a in state.available)
+            positive=sum(bool(index.names[i]&index.covered(a)) for a in q)
+            if known+positive<min(2,len(state.available)+len(q)):
+                continue
+            key=(len(q),score,rid)
+            if q not in reference or key<reference[q]:
+                reference[q]=key
+        index.calls.clear()
+        assert targets(session,state)==sorted(reference,key=lambda q:reference[q])
+        assert set(index.calls)<=state.available
+
+def test_batch_value_matches_reference_on_overlapping_sets():
+    from itertools import combinations,product
+    names=("a","b","c","d")
+    targets=[frozenset(q) for size in (1,2,3) for q in combinations(names,size)]
+    for prior in (.1,.5,.9):
+        for size in range(1,5):
+            for batch in combinations(names,size):
+                for subset in (targets,targets[4:],targets[-1:],[]):
+                    expected=0.0
+                    for bits in product((False,True),repeat=len(batch)):
+                        yes={n for n,b in zip(batch,bits) if b}
+                        if any(q<=yes for q in subset):
+                            k=sum(bits)
+                            expected+=prior**k*(1-prior)**(len(batch)-k)
+                    assert abs(batch_value(batch,subset,prior)-expected)<1e-12
