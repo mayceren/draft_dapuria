@@ -46,7 +46,7 @@ jobs:
           PY
       - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install -r /tmp/core-pins.txt 'pytest>=8,<9'
-      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py -q
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py tests/test_cfac_final_gate.py -q
       - name: Regenerate and verify frozen test manifest
         run: |
           python evaluation/icghit/build_manifest.py /tmp/icghit-manifests
