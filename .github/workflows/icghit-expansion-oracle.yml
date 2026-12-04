@@ -23,7 +23,7 @@ jobs:
           python-version: '3.11'
       - run: python -m pip install 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu
       - run: python -m pip install 'numpy==2.4.6' 'chromadb==1.5.9' 'sentence-transformers==5.7.0' 'pyarrow>=18,<30' 'pytest>=8,<9'
-      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py tests/test_cfac_final_gate.py tests/test_cfac_oracle.py tests/test_cfac_v2.py tests/test_cfac_v3.py tests/test_corpus_expansion_oracle.py -q
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py tests/test_cfac_final_gate.py tests/test_cfac_oracle.py tests/test_cfac_v2.py tests/test_cfac_v3.py tests/test_corpus_expansion_oracle.py tests/test_expanded_cfac_dev.py -q
       - name: Verify frozen development manifest
         run: |
           python evaluation/icghit/build_manifest.py /tmp/icghit-expansion-manifests
@@ -46,4 +46,43 @@ jobs:
           path: |
             /tmp/icghit-expansion-results/
             /tmp/icghit-expansion-meta/
+          if-no-files-found: warn
+
+  expanded-cfac-development:
+    needs: expansion-oracle
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '4'
+      MKL_NUM_THREADS: '4'
+      TOKENIZERS_PARALLELISM: 'false'
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'torch==2.15.0+cpu' --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install 'numpy==2.4.6' 'chromadb==1.5.9' 'sentence-transformers==5.7.0' 'pyarrow>=18,<30'
+      - uses: actions/download-artifact@v4
+        with:
+          name: icghit-corpus-expansion-oracle
+          path: /tmp/icghit-expansion-oracle
+      - name: Regenerate and verify development manifest
+        run: |
+          python evaluation/icghit/build_manifest.py /tmp/icghit-expanded-dev-manifests
+          echo '291f87c28167ab7d6dcc388fdd2505c68f0360ba9a6ebf50e30cc397d7b1b773  /tmp/icghit-expanded-dev-manifests/dev.jsonl' | sha256sum -c -
+          mkdir -p /tmp/icghit-expanded-dev-meta
+          python -m pip freeze > /tmp/icghit-expanded-dev-meta/dependencies.txt
+          find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-expanded-dev-meta/index_hashes_before.txt
+      - name: Encode additional recipes and run six methods on 40 development pantries
+        run: |
+          python evaluation/icghit/run_expanded_cfac_dev.py /tmp/icghit-expanded-dev-manifests/dev.jsonl /tmp/icghit-expansion-oracle/icghit-expansion-results/expansion_summary.json /tmp/icghit-expanded-dev-results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: icghit-expanded-cfac-development
+          path: |
+            /tmp/icghit-expanded-dev-results/
+            /tmp/icghit-expanded-dev-meta/
           if-no-files-found: warn
