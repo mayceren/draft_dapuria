@@ -23,8 +23,10 @@ def main():
     from sentence_transformers import SentenceTransformer
     from dapuria.config import Settings
     frozen=load_config()
-    meta=json.loads(a.metadata.read_text())
-    if sha(a.manifest)!=meta["holdout_sha256"] or sha(CONFIG)!=meta["frozen_config_sha256"]:
+    holdout_meta=json.loads(a.metadata.read_text())
+    if holdout_meta["holdout_sha256"]!="408e721bb65bb233b48f5103264c8eb6114678f35c15d94915ecaa6dce368423" or holdout_meta["model_revision"]!="ac1d8e6328f8167079ea3b2ba078583f77a2e40a":
+        raise ValueError("Retry must preserve the original frozen holdout and model revision")
+    if sha(a.manifest)!=holdout_meta["holdout_sha256"] or sha(CONFIG)!=holdout_meta["frozen_config_sha256"]:
         raise ValueError("Frozen holdout or config hash mismatch")
     data=[json.loads(l) for l in a.manifest.read_text().splitlines()]
     if len(data)!=frozen["holdout_n"] or len({s["scenario_id"] for s in data})!=len(data) or any(not s["scenario_id"].startswith("v5-final-") for s in data):
@@ -48,11 +50,11 @@ def main():
     raw_index=collection.get(include=["metadatas","embeddings"])
     docs=sorted(zip(raw_index["ids"],raw_index["metadatas"],raw_index["embeddings"]),key=lambda d:str(d[0]))
     original=[]
-    for i,meta,_ in docs:
-        names=meta["ingredient_names"]
+    for i,recipe_meta,_ in docs:
+        names=recipe_meta["ingredient_names"]
         if isinstance(names,str):
             names=json.loads(names)
-        original.append({"id":str(i),"title":recipe_title(meta.get("title","")),
+        original.append({"id":str(i),"title":recipe_title(recipe_meta.get("title","")),
                          "ingredient_names":recipe_ingredients(names)})
     original_vectors=np.asarray([v for _,_,v in docs],dtype=np.float32)
     parquet=pq.ParquetFile(source)
@@ -64,7 +66,7 @@ def main():
         raise ValueError("Unexpected expanded index count")
     if requirements_hash(rows)!=frozen["requirement_sequence_sha256"]:
         raise ValueError("Expanded requirement sequence differs from oracle")
-    model=SentenceTransformer(frozen["embedding_model"],revision=meta["model_revision"])
+    model=SentenceTransformer(frozen["embedding_model"],revision=holdout_meta["model_revision"])
     print(f"Encoding {len(rows)-len(original)} additional recipes",flush=True)
     vectors=np.empty((len(rows),original_vectors.shape[1]),dtype=np.float32)
     vectors[:len(original)]=original_vectors
@@ -120,11 +122,11 @@ def main():
     if len(results)!=len(data)*len(METHODS) or len({(r["scenario_id"],r["method"]) for r in results})!=len(data)*len(METHODS):
         raise ValueError("Incomplete evaluation")
     summary={"n":len(data),"shard":a.shard,"shards":frozen["shards"],
-        "manifest_sha256":meta["holdout_sha256"],"frozen_config_sha256":sha(CONFIG),
+        "manifest_sha256":holdout_meta["holdout_sha256"],"frozen_config_sha256":sha(CONFIG),
         "corpus_size":len(rows),"original_corpus_sha256":frozen["original_corpus_sha256"],
         "source_sha256":sha(source),"requirement_sequence_sha256":requirements_hash(rows),
         "embedding_sha256":hashlib.sha256(vectors.tobytes()).hexdigest(),
-        "embedding_model":frozen["embedding_model"],"model_revision":meta["model_revision"],
+        "embedding_model":frozen["embedding_model"],"model_revision":holdout_meta["model_revision"],
         "dependencies":{k:version(k) for k in frozen["dependencies"]},
         "git_commit":subprocess.check_output(["git","rev-parse","HEAD"],text=True).strip(),
         "methods":METHODS,"item_budget":frozen["item_budget"],"overall":summarize(results)}
