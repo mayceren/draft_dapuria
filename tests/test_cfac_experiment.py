@@ -42,3 +42,19 @@ def test_no_questions_without_budget():
     s = Scenario("synthetic", ("nasi",), ("nasi","minyak goreng"))
     for method in METHODS:
         assert evaluate(MockService(),s,method,budget=0)["turns"] == 0
+
+def test_graded_utility_rewards_partial_progress_without_actual_pantry():
+    from dapuria.cfac import PantryState
+    from dapuria.cfac_experiment import Backend
+    class TwoMissing(MockService):
+        recipes = [{"id":"x","ingredient_names":["nasi","garam","minyak goreng"]}]
+    state = PantryState({"nasi"},set(),{"garam","minyak goreng"})
+    binary = Backend(TwoMissing(),("nasi",),"binary")
+    graded = Backend(TwoMissing(),("nasi",),"reciprocal")
+    assert binary.utility(state) == binary.utility(state.resolve("garam",True)) == 0
+    assert graded.utility(state) == 1/3
+    assert graded.utility(state.resolve("garam",True)) == 1/2
+    assert graded.utility(state.resolve("garam",False)) == 1/3
+    s = Scenario("graded",("nasi",),("nasi","garam"))
+    assert evaluate(TwoMissing(),s,"cfac1",utility_mode="binary")["turns"] == 0
+    assert evaluate(TwoMissing(),s,"cfac1",utility_mode="reciprocal")["turns"] > 0
