@@ -19,7 +19,7 @@ from dapuria.config import Settings
 from dapuria.recipe_data import recipe_ingredients
 from dapuria.preprocessing import ingredient_matches, clean_name
 
-SIZES=(5000,20000,50000)
+SIZES=(5000,20000,50000,66394)
 SOURCE="junwatu/indonesian-recipes"
 FILE="data/raw/dataset_resep.parquet"
 
@@ -171,6 +171,8 @@ def main():
     corpora,cleaning=expand(original,external())
     if cleaning.get("accepted_unique",0)==0:
         raise ValueError(f"No valid additional ingredient lists: {cleaning}")
+    if len(corpora[max(SIZES)])!=66394:
+        raise ValueError("Expected all 61,394 verified additions")
     index=MatchIndex(corpora[max(SIZES)])
     print(json.dumps({"revision":revision,"source_rows":parquet.metadata.num_rows,
                       "cleaning":cleaning,"actual_sizes":{s:len(r) for s,r in corpora.items()}},indent=2),flush=True)
