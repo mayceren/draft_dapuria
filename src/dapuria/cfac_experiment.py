@@ -2,7 +2,6 @@
 from __future__ import annotations
 from collections import Counter
 from dataclasses import dataclass
-from functools import lru_cache
 from random import Random
 from time import perf_counter
 from .cfac import PantryState, choose_action
@@ -37,15 +36,18 @@ class Backend:
         self.service = service
         self.initial = tuple(dict.fromkeys(initial))
         self.calls = 0
+        self._cache = {}
 
-    @lru_cache(maxsize=2048)
     def recommend(self, available):
+        if available in self._cache:
+            return self._cache[available]
         self.calls += 1
         ordered = [x for x in self.initial if x in available]
         ordered += sorted(available - set(ordered))
         result = self.service.handle_user_input(", ".join(ordered), top_n=5)
         if result.get("status") == "error":
             raise RuntimeError("Backend error")
+        self._cache[available] = result
         return result
 
     def utility(self, state):
@@ -68,6 +70,9 @@ class Backend:
 def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=0):
     """Simulated truthful binary replies; no LLM or human participants.
     Original is the single-question policy, not a reproduction of all UI paths.
+    Binary replies refer to exact normalized staple names in the manifest;
+    backend matching may be broader. This keeps confirmed inventory a subset
+    of actual inventory without assuming equivalence is transitive.
     """
     if method not in METHODS or budget < 0:
         raise ValueError("Invalid method or budget")
@@ -96,7 +101,7 @@ def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=
             if action is None:
                 break
             # Ground truth is accessed only after the question is chosen.
-            answer = any(ingredient_matches(item, action) for item in actual)
+            answer = action in actual  # Exact identity oracle; no inferred ownership.
             trace.append({"ingredient": action, "available": answer})
             state = state.resolve(action, answer)
     rows = backend.recommend(state.available).get("results", [])
@@ -109,5 +114,6 @@ def evaluate(service, scenario, method, *, budget=2, cost=0.05, prior=0.5, seed=
             "min_missing": min((len(missing(r["ingredient_names"], actual))
                                 for r in rows if r["ingredient_names"]), default=None),
             "turns": len(trace), "backend_calls": backend.calls,
+            "returned_count": len(rows), "no_result": int(not rows),
             "seconds": perf_counter()-start, "recipe_ids": [str(r["id"]) for r in rows],
             "trace": trace}
