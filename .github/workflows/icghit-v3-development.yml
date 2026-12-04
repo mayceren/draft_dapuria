@@ -16,12 +16,14 @@ jobs:
       fail-fast: false
       matrix:
         item_budget: [5, 10, 15]
+        shard: [0, 1, 2, 3]
     env:
       PYTHONPATH: src
       OMP_NUM_THREADS: '2'
       MKL_NUM_THREADS: '2'
       TOKENIZERS_PARALLELISM: 'false'
       ITEM_BUDGET: ${{ matrix.item_budget }}
+      SHARD: ${{ matrix.shard }}
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -39,12 +41,33 @@ jobs:
           find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-v3-meta/index_hashes_before.txt
       - name: Compare batch policies and full-disclosure reference
         run: |
-          python evaluation/icghit/run_v3_dev.py /tmp/icghit-v3-manifests/dev.jsonl /tmp/icghit-v3 --item-budget "$ITEM_BUDGET"
+          python evaluation/icghit/run_v3_dev.py /tmp/icghit-v3-manifests/dev.jsonl /tmp/icghit-v3 --item-budget "$ITEM_BUDGET" --shard-count 4 --shard-index "$SHARD"
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: icghit-v3-dev-items-${{ matrix.item_budget }}
+          name: icghit-v3-dev-items-${{ matrix.item_budget }}-shard-${{ matrix.shard }}
           path: |
             /tmp/icghit-v3/
             /tmp/icghit-v3-meta/
           if-no-files-found: warn
+
+  aggregate:
+    needs: batch-development
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: icghit-v3-dev-items-*-shard-*
+          path: /tmp/icghit-v3-shards
+      - name: Validate and combine 720 development records
+        run: python evaluation/icghit/aggregate_v3_dev.py /tmp/icghit-v3-shards /tmp/icghit-v3-combined
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icghit-v3-development-combined
+          path: /tmp/icghit-v3-combined/
+          if-no-files-found: error
