@@ -21,6 +21,8 @@ def main():
     parser.add_argument("--prior", type=float, default=0.5)
     parser.add_argument("--utility", choices=("binary","reciprocal"), default="binary")
     parser.add_argument("--seed", type=int, default=2026)
+    parser.add_argument("--shard-count", type=int, default=1)
+    parser.add_argument("--shard-index", type=int, default=0)
     args = parser.parse_args()
     raw = args.manifest.read_bytes()
     scenarios = [Scenario(r["scenario_id"], tuple(r["initial"]), tuple(r["actual"]))
@@ -29,6 +31,11 @@ def main():
         raise ValueError("Manifest must contain unique nonempty scenario IDs")
     if args.budget < 0 or not 0 <= args.prior <= 1 or not 0 <= args.cost <= 1:
         raise ValueError("Invalid budget, prior or cost")
+    if args.shard_count < 1 or not 0 <= args.shard_index < args.shard_count:
+        raise ValueError("Invalid shard configuration")
+    scenarios = scenarios[args.shard_index::args.shard_count]
+    if not scenarios:
+        raise ValueError("Empty shard")
     service = RecipeService()
     config = service.healthcheck()
     expected = {"top_k_sbert": 50, "max_keyword_extra": 20,
@@ -42,7 +49,8 @@ def main():
                 "corpus_sha256": corpus_hash, "git_commit": commit,
                 "python": sys.version, "dependencies": {n:version(n) for n in ("numpy","chromadb","sentence-transformers")},
                 "cost": args.cost, "prior": args.prior, "seed": args.seed,
-                "utility": args.utility}
+                "utility": args.utility, "shard_count": args.shard_count,
+                "shard_index": args.shard_index}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as stream:
         for index, s in enumerate(scenarios, 1):
