@@ -19,6 +19,7 @@ def main():
     parser.add_argument("--budget", type=int, default=2)
     parser.add_argument("--cost", type=float, default=0.05)
     parser.add_argument("--prior", type=float, default=0.5)
+    parser.add_argument("--utility", choices=("binary","reciprocal"), default="binary")
     parser.add_argument("--seed", type=int, default=2026)
     args = parser.parse_args()
     raw = args.manifest.read_bytes()
@@ -40,14 +41,15 @@ def main():
                 "healthcheck": config, "budget": args.budget,
                 "corpus_sha256": corpus_hash, "git_commit": commit,
                 "python": sys.version, "dependencies": {n:version(n) for n in ("numpy","chromadb","sentence-transformers")},
-                "cost": args.cost, "prior": args.prior, "seed": args.seed}
+                "cost": args.cost, "prior": args.prior, "seed": args.seed,
+                "utility": args.utility}
     args.output.parent.mkdir(parents=True, exist_ok=True)
     with args.output.open("x", encoding="utf-8") as stream:
         for index, s in enumerate(scenarios, 1):
             scenario_seed = int.from_bytes(hashlib.sha256(f"{args.seed}:{s.scenario_id}".encode()).digest()[:8], "big")
             for method in METHODS:
                 result = evaluate(service, s, method, budget=args.budget, cost=args.cost,
-                                  prior=args.prior, seed=scenario_seed)
+                                  prior=args.prior, seed=scenario_seed, utility_mode=args.utility)
                 stream.write(json.dumps({**metadata, **result, "scenario_seed": scenario_seed}, ensure_ascii=False)+"\n")
                 stream.flush()
             print(f"Completed {index}/{len(scenarios)}: {s.scenario_id}", flush=True)
