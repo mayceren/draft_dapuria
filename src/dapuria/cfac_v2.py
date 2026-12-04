@@ -71,6 +71,7 @@ class Session:
                                for n in index.names[i] if askable(canonical(n)))-self.initial
         self._rank_cache={}
         self._question_cache={}
+        self._question_counts={}
         self.state_evaluations=0
 
     def state(self):
@@ -152,6 +153,7 @@ class Session:
                 nearest[n]=min(nearest.get(n,m),m)
         result=tuple(sorted(counts,key=lambda n:(nearest[n],-counts[n],n))[:self.candidate_cap])
         self._question_cache[state]=result
+        self._question_counts[state]=counts
         return result
 
 def evaluate(index, scenario, method, *, budget, candidate_cap=8, cost=.05, prior=.5):
@@ -170,7 +172,9 @@ def evaluate(index, scenario, method, *, budget, candidate_cap=8, cost=.05, prio
             if not questions:
                 break
             if method.startswith("frequency"):
-                action=questions[0]
+                # Same pruned candidate set as CFAC; choose highest frequency.
+                counts=session._question_counts[state]
+                action=min(questions,key=lambda n:(-counts[n],n))
             else:
                 mode="reciprocal" if method.endswith("reciprocal") else "binary"
                 d=choose_action(state,lambda s:session.utility(s,mode),session.questions,
