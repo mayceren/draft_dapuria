@@ -26,7 +26,7 @@ def generate(corpus, *, seed, dev_per_level, test_per_level):
         raise ValueError("Positive split sizes required")
     rng = random.Random(seed)
     with corpus.open(encoding="utf-8-sig", newline="") as f:
-        rows = list(csv.DictReader(f))
+        rows = list(enumerate(csv.DictReader(f)))
     rng.shuffle(rows)
     seen_actual, seen_initial = set(), set()
     result = {"dev": [], "test": []}
@@ -35,10 +35,11 @@ def generate(corpus, *, seed, dev_per_level, test_per_level):
              for level in LEVELS for j in range(n)]
     rng.shuffle(slots)
     for split, level, j in slots:
-        for row in rows:
-            if row is None:
+        for source_index, row in rows:
+            try:
+                raw = json.loads(row.get("ingredient_names") or "[]")
+            except (ValueError, TypeError):
                 continue
-            raw = json.loads(row.get("ingredient_names") or "[]")
             if not isinstance(raw, list) or not all(isinstance(x, str) for x in raw):
                 continue
             names = sorted(set(map(canonical, recipe_ingredients(raw))))
@@ -78,10 +79,11 @@ def generate(corpus, *, seed, dev_per_level, test_per_level):
                 "target_mask_pct": level, "actual_mask_fraction": hide/len(actual),
                 "source_complete": complete,
                 "source_requirements": names,
+                "source_recipe_id": f"recipe_{source_index:05d}",
                 "source_title": row.get("title_clean", "")})
             # Remove the source row across both splits. Similar recipes may
             # remain in the corpus; this is not a recipe generalization test.
-            rows.remove(row)
+            rows.remove((source_index, row))
             break
         else:
             raise RuntimeError(f"Insufficient eligible rows for {split}/{level}/{j}")
