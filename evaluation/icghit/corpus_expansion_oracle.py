@@ -5,6 +5,8 @@ file hash, cleaning counts and normalized requirement-set hashes are recorded.
 """
 from __future__ import annotations
 import argparse
+import ast
+import subprocess
 import hashlib
 import json
 import re
@@ -19,7 +21,7 @@ from dapuria.preprocessing import ingredient_matches, clean_name
 
 SIZES=(5000,20000,50000)
 SOURCE="junwatu/indonesian-recipes"
-FILE="data/train.parquet"
+FILE="data/raw/dataset_resep.parquet"
 
 def sha(path):
     h=hashlib.sha256()
@@ -127,7 +129,6 @@ def main():
     if sha(settings.corpus_path)!=frozen["corpus_sha256"]:
         raise ValueError("Original corpus changed")
     import chromadb
-    from huggingface_hub import HfApi,hf_hub_download
     import pyarrow.parquet as pq
     client=chromadb.PersistentClient(path=str(settings.chroma_dir))
     collection=client.get_collection(settings.collection_name)
@@ -141,18 +142,35 @@ def main():
             names=json.loads(names)
         # Match original oracle normalization, including original name labels.
         original.append(tuple(recipe_ingredients(names)))
-    info=HfApi().dataset_info(SOURCE)
-    revision=info.sha
-    if not revision:
-        raise ValueError("No immutable source revision")
-    source=Path(hf_hub_download(SOURCE,FILE,repo_type="dataset",revision=revision))
+    root=Path(__file__).resolve().parents[2]
+    source=root/FILE
+    revision=subprocess.check_output(["git","rev-parse",f"HEAD:{FILE}"],cwd=root,text=True).strip()
+    if revision!="4c4acc4e095df6604b0e4182aa21ca2168b598dc":
+        raise ValueError("Unexpected raw dataset blob")
+    if not source.is_file():
+        raise ValueError("Repository raw dataset missing")
     parquet=pq.ParquetFile(source)
-    if "ingredients" not in parquet.schema_arrow.names:
-        raise ValueError("Missing ingredients column")
+    columns=parquet.schema_arrow.names
+    print(json.dumps({"raw_schema":str(parquet.schema_arrow),"source_rows":parquet.metadata.num_rows}),flush=True)
+    column=next((c for c in ("ingredients","ingredient_names","Ingredients","bahan") if c in columns),None)
+    if column is None:
+        raise ValueError(f"Missing recognized ingredients column: {columns}")
     def external():
-        for batch in parquet.iter_batches(batch_size=1024,columns=["ingredients"]):
-            yield from batch.column(0).to_pylist()
+        for batch in parquet.iter_batches(batch_size=1024,columns=[column]):
+            for value in batch.column(0).to_pylist():
+                if isinstance(value,str):
+                    # Serialized lists only; never guess delimiter or split prose.
+                    try:
+                        value=json.loads(value)
+                    except (ValueError,TypeError):
+                        try:
+                            value=ast.literal_eval(value)
+                        except (ValueError,SyntaxError):
+                            value=None
+                yield value
     corpora,cleaning=expand(original,external())
+    if cleaning.get("accepted_unique",0)==0:
+        raise ValueError(f"No valid additional ingredient lists: {cleaning}")
     index=MatchIndex(corpora[max(SIZES)])
     print(json.dumps({"revision":revision,"source_rows":parquet.metadata.num_rows,
                       "cleaning":cleaning,"actual_sizes":{s:len(r) for s,r in corpora.items()}},indent=2),flush=True)
@@ -175,12 +193,12 @@ def main():
                                for field in ("actual_raw_count","actual_valid_count","initial_raw_count","initial_valid_count")} for k in (0,25,50,75)}}
         (a.output/f"counts-{size}.jsonl").write_text("".join(json.dumps(r)+"\n" for r in results))
         print(json.dumps({"size":size,"actual_size":len(rows),"overall":overall},indent=2),flush=True)
-    summary={"source":SOURCE,"source_revision":revision,"source_path":FILE,
+    summary={"source":SOURCE,"source_revision":revision,"source_revision_kind":"git_blob","source_path":FILE,"ingredient_column":column,
              "source_sha256":sha(source),"source_rows":parquet.metadata.num_rows,
              "license_note":"research-use-as-is; underlying recipe rights not granted. Ingredient-name-only diagnostic, no recipe text redistributed.",
              "dev_manifest_sha256":frozen["dev_manifest_sha256"],"original_corpus_sha256":frozen["corpus_sha256"],
              "cleaning":cleaning,"results":all_results,
-             "dependencies":{k:version(k) for k in ("chromadb","huggingface-hub","pyarrow")},
+             "dependencies":{k:version(k) for k in ("chromadb","pyarrow")},
              "note":"Full-information upper bounds before title diversity; initial bounds use only supplied names. No retrieval or human relevance claims."}
     (a.output/"expansion_summary.json").write_text(json.dumps(summary,indent=2)+"\n")
     print("Completed all corpus sizes.",flush=True)
