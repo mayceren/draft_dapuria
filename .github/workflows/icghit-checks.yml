@@ -1,0 +1,31 @@
+name: CFAC research checks
+on:
+  push:
+    branches:
+      - research/icghit-cfac
+    paths:
+      - 'src/dapuria/cfac*.py'
+      - 'tests/test_cfac*.py'
+      - 'evaluation/icghit/**'
+      - '.github/workflows/icghit-checks.yml'
+permissions:
+  contents: read
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    env:
+      PYTHONPATH: src
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - run: python -m pip install 'numpy>=1.26,<3' 'pytest>=8,<9'
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py -q
+      - run: python -m compileall -q evaluation/icghit src/dapuria/cfac.py src/dapuria/cfac_experiment.py
+      - run: python evaluation/icghit/build_manifest.py /tmp/icghit-manifests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icghit-manifests
+          path: /tmp/icghit-manifests
