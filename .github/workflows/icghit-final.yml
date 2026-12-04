@@ -1,0 +1,96 @@
+name: CFAC frozen final evaluation
+on:
+  push:
+    branches:
+      - research/icghit-cfac
+    paths:
+      - 'evaluation/icghit/FROZEN.json'
+permissions:
+  contents: read
+jobs:
+  evaluate:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 10
+      matrix:
+        shard: [0,1,2,3,4,5,6,7,8,9]
+    env:
+      PYTHONPATH: src
+      OMP_NUM_THREADS: '2'
+      MKL_NUM_THREADS: '2'
+      TOKENIZERS_PARALLELISM: 'false'
+      SHARD_INDEX: ${{ matrix.shard }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - name: Validate frozen decision and prepare pinned core dependencies
+        run: |
+          python - <<'PY'
+          import json, hashlib
+          from pathlib import Path
+          f = json.loads(Path('evaluation/icghit/FROZEN.json').read_text())
+          assert f['development_n'] == 40 and f['final_test_n'] == 200
+          assert f['development_commit'] == '9a606a09025836a86ebebb9bb845a03b77b8fbba'
+          assert f['development_run_id'] == 47262943203
+          assert (f['budget'], f['cost'], f['prior'], f['seed']) == (2,.05,.5,2026)
+          assert f['utility'] in ('binary','reciprocal')
+          assert hashlib.sha256(Path('data/corpus/recipes.csv').read_bytes()).hexdigest() == f['corpus_sha256']
+          m = f['development_cfac2']
+          expected = max(m, key=lambda k: (m[k]['actual_success5'], -m[k]['turns'], -m[k]['backend_calls'], k=='binary'))
+          assert expected == f['utility']
+          Path('/tmp/core-pins.txt').write_text('\n'.join(f"{k}=={v}" for k,v in sorted(f['dependencies'].items()))+'\n')
+          PY
+      - run: python -m pip install torch --index-url https://download.pytorch.org/whl/cpu
+      - run: python -m pip install -r /tmp/core-pins.txt 'pytest>=8,<9'
+      - run: python -m pytest tests/test_cfac.py tests/test_cfac_experiment.py -q
+      - name: Regenerate and verify frozen test manifest
+        run: |
+          python evaluation/icghit/build_manifest.py /tmp/icghit-manifests
+          python - <<'PY'
+          import hashlib,json
+          from pathlib import Path
+          f = json.loads(Path('evaluation/icghit/FROZEN.json').read_text())
+          for split in ('dev','test'):
+              raw = Path(f'/tmp/icghit-manifests/{split}.jsonl').read_bytes()
+              assert hashlib.sha256(raw).hexdigest() == f[f'{split}_manifest_sha256']
+          PY
+          mkdir -p /tmp/icghit-final
+          cp /tmp/icghit-manifests/test.jsonl /tmp/icghit-final/
+          cp evaluation/icghit/FROZEN.json /tmp/icghit-final/
+          find data/chroma_db -type f -print0 | sort -z | xargs -0 sha256sum > /tmp/icghit-final/index_hashes_before.txt
+          python -m pip freeze > /tmp/icghit-final/dependencies.txt
+      - name: Run assigned final test scenarios
+        run: |
+          UTILITY=$(python -c "import json; print(json.load(open('evaluation/icghit/FROZEN.json'))['utility'])")
+          python evaluation/icghit/run.py /tmp/icghit-final/test.jsonl /tmp/icghit-final/results.jsonl --budget 2 --cost 0.05 --prior 0.5 --seed 2026 --utility "$UTILITY" --shard-count 10 --shard-index "$SHARD_INDEX"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: icghit-final-shard-${{ matrix.shard }}
+          path: /tmp/icghit-final
+          if-no-files-found: warn
+  aggregate:
+    needs: evaluate
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: icghit-final-shard-*
+          path: /tmp/icghit-shards
+      - name: Validate and combine shards
+        run: |
+          python evaluation/icghit/merge_shards.py /tmp/icghit-shards /tmp/icghit-aggregate
+          python evaluation/icghit/analyze.py /tmp/icghit-aggregate/test.jsonl /tmp/icghit-aggregate/results.jsonl /tmp/icghit-aggregate/summary.json
+      - uses: actions/upload-artifact@v4
+        with:
+          name: icghit-final-results
+          path: /tmp/icghit-aggregate
